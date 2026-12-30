@@ -191,25 +191,44 @@ export function sanitizeSessionData(
   };
 }
 
+function sanitizeFerryNaming(text: string, storyId: string): string {
+  if (storyId !== 'ferry') return text;
+  return text.replace(/冥河/g, '三渡川').replace(/冥界/g, '彼岸');
+}
+
 function buildInitPrompt(story: StoryDefinition, seedAngle: string): string {
-  return `你是互動談判劇《${story.title}》的開局編劇。請根據以下世界觀與本局隨機方向，為玩家即場生成一組「全新措辭、細節具體、絕不套路」的開局設定。
+  const namingGuard =
+    story.id === 'ferry'
+      ? '\n- 專有名詞鐵律：渡口與河流一律稱「三渡川」，嚴禁出現「冥河」或「冥界」二字。'
+      : '';
+
+  return `你是互動談判劇《${story.title}》的開局編劇。請根據世界觀與本局方向，為「同一個現代普通人主角」設計一組彼此緊密呼應、克制寫實的開局設定。
 
 【固定世界觀】
 - 場景：${story.place}
 - 對手：${story.opponent_name}
 - 玩家目的：${story.goal}
 - 絕對紅線：${story.redline}
-- 本局隨機方向種子：${seedAngle}
+- 本局故事方向：${seedAngle}${namingGuard}
 
-【生成要求】
-1. player_ammo（固定 3 條簡潔繁體中文書面語）：每條 16–28 字，給玩家單一具體的談判籌碼（禁止出現斜線「／」並列選項）。每次開局必須換掉物件、細節與句式。
-2. hidden_agenda：1 句精準短句（35 字內），點出對手本局真正放不下的執念，且能與 player_ammo 產生化學反應。
-3. trap_clause：1 句簡短條件（35 字內），對手本局暗藏的文字空隙或試探陷阱。
-4. opening_line：對手的第一句開場白（1–2 句短對白，含中文引號「」，不要混入動作旁白），嚴格使用純繁體中文書面語，嚴禁粵語口語字。
+【三條手牌的強制連動結構（必須圍繞同一個真實理由，不可各自獨立）】
+1. 第 1 條（你當下的處境／身邊的日常物件）：用「你……」開頭，寫出 1 件貼近現代生活的微小物件或剛發生的事實，直接牽動你的個人理由（禁止同時列出多個選項或斜線「／」）。
+2. 第 2 條（你觀察到的對手細節／共同破綻）：用「你……」開頭，寫出你留意到對手的細微習慣、軟肋或心虛處，必須能與第 1 條互相呼應，形成切入點。
+3. 第 3 條（談判規則／暗門線索）：用「你……」開頭，點出這場對話裡必須小心的口頭約定陷阱、時間算法或對方真正忌諱的雷區。
+
+【嚴格禁忌】
+- 全部 3 條手牌一律使用第二人稱敘述（「你」指主角、「他」指對手），嚴禁寫成第一人稱「我能……／我手握……」推銷台詞。
+- 嚴禁編造古法配方、失傳珍品、真空清酒、大師工藝、魔法道具或誇張奇幻設定，務必保持現代日常、細膩且有人情味。
+- 每條手牌 20–36 字，純繁體中文書面語，嚴禁粵語口語字。
+
+【其他欄位】
+- hidden_agenda：1 句精準短句（35 字內），點出對手本局真正放不下的執念，且與第 1、2 條手牌緊密相連。
+- trap_clause：1 句簡短條件（35 字內），對手本局暗藏的文字空隙或試探陷阱，須呼應第 3 條手牌。
+- opening_line：對手的第一句開場白（1–2 句短對白，含中文引號「」，勿混入動作旁白），純繁體中文書面語，嚴禁粵語口語字。
 
 請嚴格回傳純 JSON（無 markdown 圍欄）：
 {
-  "player_ammo": ["手牌1", "手牌2", "手牌3"],
+  "player_ammo": ["你……（處境或小物）", "你……（觀察到的破綻或共鳴）", "你……（暗門或關鍵線索）"],
   "hidden_agenda": "本局對手隱藏執念",
   "trap_clause": "本局文字暗門",
   "opening_line": "「對手全新開場對白」"
@@ -243,11 +262,11 @@ export async function runDynamicSessionInit(params: {
       const resp = await withTimeout(
         ai.models.generateContent({
           model,
-          contents: `請為本局隨機生成全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
+          contents: `請為本局生成一組彼此連動、寫實克制的全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
           config: {
             systemInstruction: prompt,
-            temperature: 0.9,
-            maxOutputTokens: 280,
+            temperature: 0.78,
+            maxOutputTokens: 320,
             responseMimeType: 'application/json',
             responseSchema: SESSION_INIT_SCHEMA,
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -275,19 +294,23 @@ export async function runDynamicSessionInit(params: {
       const ammo = Array.isArray(parsed.player_ammo)
         ? parsed.player_ammo
             .map((item) =>
-              typeof item === 'string' ? item.trim().slice(0, 120) : ''
+              typeof item === 'string'
+                ? sanitizeFerryNaming(item.trim().slice(0, 120), story.id)
+                : ''
             )
             .filter(Boolean)
         : [];
       const hiddenAgenda =
         typeof parsed.hidden_agenda === 'string'
-          ? parsed.hidden_agenda.trim()
+          ? sanitizeFerryNaming(parsed.hidden_agenda.trim(), story.id)
           : '';
       const trapClause =
-        typeof parsed.trap_clause === 'string' ? parsed.trap_clause.trim() : '';
+        typeof parsed.trap_clause === 'string'
+          ? sanitizeFerryNaming(parsed.trap_clause.trim(), story.id)
+          : '';
       const openingLine =
         typeof parsed.opening_line === 'string'
-          ? parsed.opening_line.trim()
+          ? sanitizeFerryNaming(parsed.opening_line.trim(), story.id)
           : '';
 
       if (ammo.length !== 3 || !hiddenAgenda || !trapClause || !openingLine) {
@@ -357,6 +380,10 @@ export function buildSystemPrompt(params: {
     previousMood,
   } = params;
   const languageRule = buildLanguageRule(isCantonese);
+  const namingRule =
+    story.id === 'ferry'
+      ? '\n- 專有名詞鐵律：渡口與河流一律稱「三渡川」，嚴禁出現「冥河」或「冥界」二字。'
+      : '';
   const ammoText = session.player_ammo
     .map((item, idx) => `${idx + 1}. ${item}`)
     .join('\n  ');
@@ -376,7 +403,7 @@ ${languageRule}
 
 【本局動態劇本真相】
 - 玩家目的：${story.goal}
-- 絕對紅線：${story.redline}
+- 絕對紅線：${story.redline}${namingRule}
 - 玩家本局已知手牌：
   ${ammoText}
 - 對手本局隱藏執念：${session.hidden_agenda}
