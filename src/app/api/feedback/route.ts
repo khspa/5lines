@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
   }
 
   const payload = {
-    app: '5lines',
+    app: 'sway',
     secret: process.env.FEEDBACK_SECRET?.trim() || '',
     message,
     contact,

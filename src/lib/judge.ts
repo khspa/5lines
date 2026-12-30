@@ -15,8 +15,13 @@ import type {
 
 export const TOTAL_TURNS = 5;
 
-const INIT_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
-const INIT_TIMEOUT_MS = 6_000;
+const INIT_MODEL_POOL = [
+  process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+].filter((model, index, arr) => Boolean(model) && arr.indexOf(model) === index);
+
+const INIT_TIMEOUT_MS = 4_500;
 
 const MODEL_POOL = [
   process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
@@ -51,19 +56,19 @@ const SESSION_INIT_SCHEMA = {
     player_ammo: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: '固定 3 條簡短繁體中文書面語手牌，每條 18–35 字',
+      description: '固定 3 條簡短繁體中文書面語手牌，每條 16–28 字，禁用斜線雙選項',
     },
     hidden_agenda: {
       type: Type.STRING,
-      description: '1–2 句，本局對手真正放不下的隱藏執念',
+      description: '1 句精準短句（35 字內），本局對手真正放不下的隱藏執念',
     },
     trap_clause: {
       type: Type.STRING,
-      description: '1 句，本局暗藏的文字空隙或試探陷阱',
+      description: '1 句簡短條件（35 字內），本局暗藏的文字空隙或試探陷阱',
     },
     opening_line: {
       type: Type.STRING,
-      description: '2 句以內的純繁體中文書面語開場對白，含中文引號「」',
+      description: '1–2 句純繁體中文書面語開場對白，含中文引號「」',
     },
   },
   required: ['player_ammo', 'hidden_agenda', 'trap_clause', 'opening_line'],
@@ -72,13 +77,23 @@ const SESSION_INIT_SCHEMA = {
 const TURN_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
+    action: {
+      type: Type.STRING,
+      description:
+        '對手說這句話前的 1 句簡短動作或神態旁白（無括號、無引號，可為空字串）',
+    },
     line: {
       type: Type.STRING,
-      description: '對手說出的自然對白（2 至 3 句，含中文引號「」）',
+      description: '對手說出的純對白（僅輸出引號「」內的台詞，不可混入動作旁白）',
     },
     mood: {
       type: Type.STRING,
-      description: '4 字以內的當下神情（例如：眉頭微動、鬆開油門、冷笑反問）',
+      description: '4 字以內的當下神情，須與上一回合區隔並符合分數走勢',
+    },
+    turn_twist: {
+      type: Type.STRING,
+      description:
+        '僅在第 2 回合輸出 1 句貼合當下神情與動搖程度的轉折旁白；其餘回合請輸出空字串 ""',
     },
     delta: {
       type: Type.INTEGER,
@@ -98,8 +113,10 @@ const TURN_RESPONSE_SCHEMA = {
     },
   },
   required: [
+    'action',
     'line',
     'mood',
+    'turn_twist',
     'delta',
     'rule_broken',
     'caught_trap',
@@ -108,8 +125,10 @@ const TURN_RESPONSE_SCHEMA = {
 };
 
 export interface RawJudgeOutput {
+  action: string;
   line: string;
   mood: string;
+  turn_twist: string;
   delta: -1 | 0 | 1 | 2;
   rule_broken: boolean;
   caught_trap: boolean;
@@ -182,10 +201,10 @@ function buildInitPrompt(story: StoryDefinition, seedAngle: string): string {
 - 本局隨機方向種子：${seedAngle}
 
 【生成要求】
-1. player_ammo（固定 3 條簡潔繁體中文書面語）：每條 16–28 字，給玩家具體可用的談判籌碼（例如：手上小物、剛注意到的細節、只有雙方知道的具體事件）。每次開局必須換掉物件、細節與句式。
+1. player_ammo（固定 3 條簡潔繁體中文書面語）：每條 16–28 字，給玩家單一具體的談判籌碼（禁止出現斜線「／」並列選項）。每次開局必須換掉物件、細節與句式。
 2. hidden_agenda：1 句精準短句（35 字內），點出對手本局真正放不下的執念，且能與 player_ammo 產生化學反應。
 3. trap_clause：1 句簡短條件（35 字內），對手本局暗藏的文字空隙或試探陷阱。
-4. opening_line：對手的第一句開場白（1–2 句短對白，含中文引號「」），嚴格使用純繁體中文書面語，嚴禁粵語口語字。
+4. opening_line：對手的第一句開場白（1–2 句短對白，含中文引號「」，不要混入動作旁白），嚴格使用純繁體中文書面語，嚴禁粵語口語字。
 
 請嚴格回傳純 JSON（無 markdown 圍欄）：
 {
@@ -211,82 +230,108 @@ export async function runDynamicSessionInit(params: {
 
   const ai = new GoogleGenAI({ apiKey });
   const prompt = buildInitPrompt(story, seedAngle);
+  const deadline = Date.now() + INIT_TIMEOUT_MS;
+  let lastReason = 'UNKNOWN';
 
-  try {
-    const resp = await withTimeout(
-      ai.models.generateContent({
-        model: INIT_MODEL,
-        contents: `請為本局隨機生成全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
-        config: {
-          systemInstruction: prompt,
-          temperature: 0.9,
-          maxOutputTokens: 280,
-          responseMimeType: 'application/json',
-          responseSchema: SESSION_INIT_SCHEMA,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          safetySettings: [
-            {
-              category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-              threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-            },
-          ],
+  for (const model of INIT_MODEL_POOL) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs < 700) break;
+
+    try {
+      const resp = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: `請為本局隨機生成全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
+          config: {
+            systemInstruction: prompt,
+            temperature: 0.9,
+            maxOutputTokens: 280,
+            responseMimeType: 'application/json',
+            responseSchema: SESSION_INIT_SCHEMA,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            safetySettings: [
+              {
+                category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+                threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+              },
+            ],
+          },
+        }),
+        remainingMs,
+        `session_init(${model})`
+      );
+
+      const parsed = parseJsonObject(resp.text ?? '');
+      if (!parsed) {
+        lastReason = `INVALID_JSON_${model}`;
+        console.warn(
+          `[/api/session/init] Invalid JSON from ${model} len=${(resp.text ?? '').length}: ${(resp.text ?? '').slice(0, 160)}`
+        );
+        continue;
+      }
+
+      const ammo = Array.isArray(parsed.player_ammo)
+        ? parsed.player_ammo
+            .map((item) =>
+              typeof item === 'string' ? item.trim().slice(0, 120) : ''
+            )
+            .filter(Boolean)
+        : [];
+      const hiddenAgenda =
+        typeof parsed.hidden_agenda === 'string'
+          ? parsed.hidden_agenda.trim()
+          : '';
+      const trapClause =
+        typeof parsed.trap_clause === 'string' ? parsed.trap_clause.trim() : '';
+      const openingLine =
+        typeof parsed.opening_line === 'string'
+          ? parsed.opening_line.trim()
+          : '';
+
+      if (ammo.length !== 3 || !hiddenAgenda || !trapClause || !openingLine) {
+        lastReason = `INCOMPLETE_${model}`;
+        console.warn(
+          `[/api/session/init] Incomplete fields from ${model}: ammo=${ammo.length} hidden=${Boolean(hiddenAgenda)} trap=${Boolean(trapClause)} open=${Boolean(openingLine)}`
+        );
+        continue;
+      }
+
+      if (detectCantonese(openingLine)) {
+        lastReason = `CANTONESE_DRIFT_${model}`;
+        console.warn(
+          `[/api/session/init] Opening line drifted to Cantonese for story=${story.id} model=${model}`
+        );
+        continue;
+      }
+
+      return {
+        session: {
+          player_ammo: [ammo[0], ammo[1], ammo[2]],
+          hidden_agenda: hiddenAgenda.slice(0, 260),
+          trap_clause: trapClause.slice(0, 220),
+          opening_line: ensureQuotes(openingLine.slice(0, 240)),
+          seed_angle: seedAngle,
         },
-      }),
-      INIT_TIMEOUT_MS,
-      'session_init'
-    );
-
-    const parsed = parseJsonObject(resp.text ?? '');
-    if (!parsed) {
+        fallback: false,
+        model,
+      };
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : String(err);
       console.warn(
-        `[/api/session/init] Invalid JSON from ${INIT_MODEL} len=${(resp.text ?? '').length}: ${(resp.text ?? '').slice(0, 160)}`
+        `[/api/session/init] attempt failed story=${story.id} model=${model} reason=${lastReason}`
       );
-      return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
+      if (/TIMEOUT|abort/i.test(lastReason)) break;
     }
-
-    const ammo = Array.isArray(parsed.player_ammo)
-      ? parsed.player_ammo
-          .map((item) => (typeof item === 'string' ? item.trim().slice(0, 120) : ''))
-          .filter(Boolean)
-      : [];
-    const hiddenAgenda =
-      typeof parsed.hidden_agenda === 'string' ? parsed.hidden_agenda.trim() : '';
-    const trapClause =
-      typeof parsed.trap_clause === 'string' ? parsed.trap_clause.trim() : '';
-    const openingLine =
-      typeof parsed.opening_line === 'string' ? parsed.opening_line.trim() : '';
-
-    if (ammo.length !== 3 || !hiddenAgenda || !trapClause || !openingLine) {
-      console.warn(
-        `[/api/session/init] Incomplete fields from ${INIT_MODEL}: ammo=${ammo.length} hidden=${Boolean(hiddenAgenda)} trap=${Boolean(trapClause)} open=${Boolean(openingLine)}`
-      );
-      return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
-    }
-
-    // Reject accidental Cantonese colloquial drift in the written-Chinese opening line.
-    if (detectCantonese(openingLine)) {
-      console.warn(
-        `[/api/session/init] Opening line drifted to Cantonese for story=${story.id}; using fallback.`
-      );
-      return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
-    }
-
-    return {
-      session: {
-        player_ammo: [ammo[0], ammo[1], ammo[2]],
-        hidden_agenda: hiddenAgenda.slice(0, 260),
-        trap_clause: trapClause.slice(0, 220),
-        opening_line: ensureQuotes(openingLine.slice(0, 240)),
-        seed_angle: seedAngle,
-      },
-      fallback: false,
-      model: INIT_MODEL,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[/api/session/init] fallback story=${story.id} reason=${msg}`);
-    return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
   }
+
+  console.warn(
+    `[/api/session/init] fallback story=${story.id} reason=${lastReason}`
+  );
+  return {
+    session: getStaticSession(story),
+    fallback: true,
+    model: 'fallback',
+  };
 }
 
 export function buildSystemPrompt(params: {
@@ -297,18 +342,31 @@ export function buildSystemPrompt(params: {
   score: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
+  previousMood: string;
 }): string {
-  const { story, session, isCantonese, turn, score, caughtTrap, ruleBrokenCount } =
-    params;
+  const {
+    story,
+    session,
+    isCantonese,
+    turn,
+    score,
+    caughtTrap,
+    ruleBrokenCount,
+    previousMood,
+  } = params;
   const languageRule = buildLanguageRule(isCantonese);
   const ammoText = session.player_ammo
     .map((item, idx) => `${idx + 1}. ${item}`)
     .join('\n  ');
 
-  const twistReminder =
-    turn === 3
-      ? `\n- 本回合關鍵節奏：${story.turn3_twist}（可在語氣中自然帶出緊迫感）`
-      : '';
+  const moodRule = previousMood
+    ? `- 上一回合神情：「${previousMood}」。本回合 mood 必須呈現情緒遞進或微妙轉折，嚴禁與上一回合相同；若本回合 delta >= 0，不可無故倒退回冷漠或敵對狀態。`
+    : '- 本回合為第一輪交鋒，請寫出貼合當下反應的 4 字以內神情。';
+
+  const twistRule =
+    turn === 2
+      ? `- 本回合為第 2 回合結束：請在 turn_twist 欄位即時寫出 1 句緊接著的環境／轉折旁白（無括號、無引號），必須與你本輪的 action、mood 及累計動搖分一致，絕不可自相矛盾。參考方向：尚未動搖時可帶出「${story.turn3_twist}」的緊迫感；若已經動搖則改寫為對方悄然鬆動卻仍未完全放行的臨界瞬間。`
+      : '- 非第 2 回合，turn_twist 請留空字串 ""。';
 
   return `你同時擔任互動談判劇《${story.title}》中的【對手角色：${story.opponent_name}】以及【幕後裁判】。
 ${languageRule}
@@ -321,25 +379,35 @@ ${languageRule}
   ${ammoText}
 - 對手本局隱藏執念：${session.hidden_agenda}
 - 本局文字暗門：${session.trap_clause}
-- 當前進度：第 ${turn} / ${TOTAL_TURNS} 句，累計動搖分 ${score}（滿 3 分視為原則上動搖），已觸犯紅線 ${ruleBrokenCount} 次，暗門已封堵：${caughtTrap ? '是' : '否'}。${twistReminder}
+- 當前進度：第 ${turn} / ${TOTAL_TURNS} 句，累計動搖分 ${score}（滿 3 分視為原則上動搖），已觸犯紅線 ${ruleBrokenCount} 次，暗門已封堵：${caughtTrap ? '是' : '否'}。
+${moodRule}
+${twistRule}
 
 【裁判評分標準】
 1. rule_broken：若玩家明確觸犯「絕對紅線」設為 true（delta 必須為 -1），否則 false。
-2. caught_trap：若玩家成功識破或封堵「本局文字暗門」設為 true。
+2. caught_trap：${caughtTrap ? '暗門已於先前封堵，除非本句再度明確呼應關鍵條件，否則請設為 false。' : '若玩家本句成功識破或主動封堵「本局文字暗門」設為 true。'}
 3. delta（-1 / 0 / 1 / 2）：
    - 2：精準觸碰對手本局隱藏執念，或巧妙運用本局手牌令對方防線明顯鬆動。
    - 1：有效推進、承接對方上一句追問、或展現高明談判切入點。
    - 0：停留在空泛說辭或無效求饒（對白仍須直接針對玩家說法反駁，絕不可重複上一句台詞）。
    - -1：觸犯紅線、居高臨下說教或激怒對方。
 
+【欄位拆分規範】
+- action：1 句簡短動作或神態旁白（例如：他目光在封口停了一瞬，手指緩緩鬆開）。不要加括號或引號；不需要時可留空字串 ""。
+- line：僅輸出引號「」內的純台詞（2 至 3 句簡練對白），嚴禁將動作或表情旁白寫進 line。
+- mood：嚴格 4 字以內。
+- margin_note：給終局復盤看的 1 句幕後批註（35 字內）。
+
 嚴格回傳純 JSON（禁止 markdown 圍欄）：
 {
-  "line": "對手說出的自然對白（2 至 3 句，含中文引號「」）",
-  "mood": "4 字以內的當下神情",
+  "action": "簡短動作旁白或空字串",
+  "line": "「純台詞」",
+  "mood": "4字神情",
+  "turn_twist": "",
   "delta": 1,
   "rule_broken": false,
   "caught_trap": false,
-  "margin_note": "給終局復盤看的 1 句幕後批註"
+  "margin_note": "1 句幕後批註"
 }`;
 }
 
@@ -370,11 +438,36 @@ function clampDelta(value: unknown, ruleBroken: boolean): -1 | 0 | 1 | 2 {
   return 0;
 }
 
+function cleanActionText(text: string): string {
+  return text
+    .trim()
+    .replace(/^[（(「『"']+|[）)」』"']+$/g, '')
+    .trim()
+    .slice(0, 120);
+}
+
 function ensureQuotes(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return '「……你打算就這樣把這一句浪費掉？」';
   if (trimmed.includes('「') && trimmed.includes('」')) return trimmed;
   return `「${trimmed.replace(/^[「『"']+|[」』"']+$/g, '')}」`;
+}
+
+function splitEmbeddedActionAndLine(
+  rawAction: string,
+  rawLine: string
+): { action: string; line: string } {
+  let action = cleanActionText(rawAction);
+  let line = rawLine.trim();
+
+  // If the model still placed a leading/trailing parenthetical stage cue inside line, pull it out into action.
+  const leadingParen = line.match(/^[（(]([^）)]+)[）)]\s*(.+)$/);
+  if (leadingParen) {
+    if (!action) action = cleanActionText(leadingParen[1]);
+    line = leadingParen[2].trim();
+  }
+
+  return { action, line: ensureQuotes(line) };
 }
 
 function trimMood(text: string): string {
@@ -417,8 +510,13 @@ function parseJsonObject(rawText: string): Record<string, unknown> | null {
 function parseJudgeJson(rawText: string): RawJudgeOutput | null {
   const candidate = parseJsonObject(rawText);
   if (!candidate) return null;
-  const line = typeof candidate.line === 'string' ? candidate.line.trim() : '';
-  if (!line) return null;
+  const rawLine =
+    typeof candidate.line === 'string' ? candidate.line.trim() : '';
+  if (!rawLine) return null;
+
+  const rawAction =
+    typeof candidate.action === 'string' ? candidate.action : '';
+  const { action, line } = splitEmbeddedActionAndLine(rawAction, rawLine);
 
   const ruleBroken = Boolean(candidate.rule_broken);
   const caughtTrap = Boolean(candidate.caught_trap);
@@ -426,6 +524,10 @@ function parseJudgeJson(rawText: string): RawJudgeOutput | null {
   const mood = trimMood(
     typeof candidate.mood === 'string' ? candidate.mood : ''
   );
+  const turnTwist =
+    typeof candidate.turn_twist === 'string'
+      ? cleanActionText(candidate.turn_twist)
+      : '';
   const marginNote =
     typeof candidate.margin_note === 'string' && candidate.margin_note.trim()
       ? candidate.margin_note.trim().slice(0, 80)
@@ -440,8 +542,10 @@ function parseJudgeJson(rawText: string): RawJudgeOutput | null {
               : '說辭仍停在表層，未能撼動對方的立場。';
 
   return {
-    line: ensureQuotes(line),
+    action,
+    line,
     mood,
+    turn_twist: turnTwist,
     delta,
     rule_broken: ruleBroken,
     caught_trap: caughtTrap,
@@ -476,6 +580,7 @@ export async function runDualRoleJudge(params: {
   score: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
+  previousMood: string;
   history: HistoryEntry[];
   userMessage: string;
 }): Promise<{ output: RawJudgeOutput; model: string; isCantonese: boolean }> {
@@ -489,6 +594,7 @@ export async function runDualRoleJudge(params: {
     score: params.score,
     caughtTrap: params.caughtTrap,
     ruleBrokenCount: params.ruleBrokenCount,
+    previousMood: params.previousMood,
   });
   const contents = buildConversationText(
     params.history,
@@ -508,11 +614,13 @@ export async function runDualRoleJudge(params: {
       ? ThinkingLevel.LOW
       : ThinkingLevel.MINIMAL;
 
+    const maxTokens = params.turn === 2 ? 320 : 280;
+
     const configVariants = [
       {
         systemInstruction,
         temperature: 0.7,
-        maxOutputTokens: 260,
+        maxOutputTokens: maxTokens,
         responseMimeType: 'application/json',
         responseSchema: TURN_RESPONSE_SCHEMA,
         thinkingConfig: { thinkingLevel: preferredLevel },
@@ -526,7 +634,7 @@ export async function runDualRoleJudge(params: {
       {
         systemInstruction,
         temperature: 0.65,
-        maxOutputTokens: 320,
+        maxOutputTokens: 380,
         responseMimeType: 'application/json',
         responseSchema: TURN_RESPONSE_SCHEMA,
         safetySettings: [

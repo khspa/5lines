@@ -174,7 +174,7 @@ export default function FeedbackDialog({
           <div className="py-10 text-start">
             <p className="font-kai text-xl text-ink">已收到你的話。</p>
             <p className="mt-2 text-sm text-muted">
-              感謝你願意花時間替這五句話寫下批註。
+              感謝你願意花時間替《動搖》寫下批註。
             </p>
             <button
               type="button"

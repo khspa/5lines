@@ -1,4 +1,4 @@
-name: Deploy 5lines to Cloud Run
+name: Deploy sway to Cloud Run
 
 on:
   push:
@@ -14,13 +14,13 @@ permissions:
   id-token: write
 
 concurrency:
-  group: cloudrun-five-lines
+  group: cloudrun-sway
   cancel-in-progress: false
 
 env:
   GCP_PROJECT_ID: project-94a6c114-6d13-4efd-a21
   GCP_REGION: asia-east1
-  CLOUD_RUN_SERVICE: five-lines
+  CLOUD_RUN_SERVICE: sway
 
 jobs:
   deploy:

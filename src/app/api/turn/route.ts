@@ -18,7 +18,12 @@ function sanitizeHistory(raw: unknown): HistoryEntry[] {
   for (const item of raw.slice(-16)) {
     if (!item || typeof item !== 'object') continue;
     const record = item as Record<string, unknown>;
-    const role = record.role === 'model' ? 'model' : record.role === 'user' ? 'user' : null;
+    const role =
+      record.role === 'model'
+        ? 'model'
+        : record.role === 'user'
+          ? 'user'
+          : null;
     const text = typeof record.text === 'string' ? record.text.trim() : '';
     if (role && text) {
       entries.push({ role, text: text.slice(0, 600) });
@@ -73,6 +78,10 @@ export async function POST(req: NextRequest) {
   const rawBroken = Number(body.ruleBrokenCount);
   const ruleBrokenCount =
     Number.isFinite(rawBroken) && rawBroken >= 0 ? Math.floor(rawBroken) : 0;
+  const previousMood =
+    typeof body.previous_mood === 'string'
+      ? body.previous_mood.trim().slice(0, 12)
+      : '';
   const history = sanitizeHistory(body.history);
 
   if (ruleBrokenCount >= 2) {
@@ -103,6 +112,7 @@ export async function POST(req: NextRequest) {
       score,
       caughtTrap,
       ruleBrokenCount,
+      previousMood,
       history,
       userMessage,
     });
@@ -119,14 +129,23 @@ export async function POST(req: NextRequest) {
       ruleBrokenCount: nextRuleBrokenCount,
     });
 
+    // Ensure Turn 3 twist always aligns with actual mood/score if the LLM leaves it blank.
+    const turnTwist =
+      !ending && turn === 2
+        ? output.turn_twist ||
+          (nextScore >= 2 ? story.turn3_twist_swayed : story.turn3_twist)
+        : '';
+
     console.info(
-      `[/api/turn] story=${storyId} turn=${turn} model=${model} yue=${isCantonese} delta=${output.delta} broken=${output.rule_broken} trap=${output.caught_trap} ms=${Date.now() - startedAt}`
+      `[/api/turn] story=${storyId} turn=${turn} model=${model} yue=${isCantonese} prevMood=${previousMood || '-'} mood=${output.mood} delta=${output.delta} broken=${output.rule_broken} trap=${output.caught_trap} ms=${Date.now() - startedAt}`
     );
 
     const payload: TurnResponse = {
       turn,
+      action: output.action,
       line: output.line,
       mood: output.mood,
+      turn_twist: turnTwist,
       delta: output.delta,
       rule_broken: output.rule_broken,
       caught_trap: output.caught_trap,

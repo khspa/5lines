@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronDown, ChevronUp, MessageSquare } from 'lucide-react';
 import type {
   EndingReveal,
@@ -20,9 +20,9 @@ const CHINESE_NUMERALS = ['零', '一', '二', '三', '四', '五'] as const;
 
 type ViewMode = 'lobby' | 'initializing' | 'dialogue' | 'ending';
 
-function formatRemainingText(completedTurns: number, isFinished: boolean): string {
+function formatRemainingText(displayedTurns: number, isFinished: boolean): string {
   if (isFinished) return '對話已止';
-  const left = Math.max(0, TOTAL_TURNS - completedTurns);
+  const left = Math.max(0, TOTAL_TURNS - displayedTurns);
   return `剩餘${CHINESE_NUMERALS[left] ?? left}句`;
 }
 
@@ -59,6 +59,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const [caughtTrap, setCaughtTrap] = useState(false);
   const [ruleBrokenCount, setRuleBrokenCount] = useState(0);
   const [mood, setMood] = useState('靜候開口');
+  const [hasOpponentMood, setHasOpponentMood] = useState(false);
   const [ending, setEnding] = useState<EndingReveal | null>(null);
   const [showAmmo, setShowAmmo] = useState(true);
 
@@ -70,7 +71,34 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     stories.find((story) => story.id === selectedId) ?? stories[0];
 
   const isFinished = ending !== null;
+  const displayedTurns = isFinished
+    ? completedTurns
+    : submitting
+      ? Math.min(TOTAL_TURNS, completedTurns + 1)
+      : completedTurns;
+  const remainingTurns = Math.max(0, TOTAL_TURNS - displayedTurns);
   const activeAmmo = sessionData?.player_ammo ?? activeStory.player_ammo;
+
+  // Deduplicate trap tags so only the first turn where caughtTrap transitions false -> true shows 「識破暗門」.
+  const evaluationsWithTags = useMemo(() => {
+    let trapAlreadyMarked = false;
+    return evaluations.map((item, idx) => {
+      let trapLabel: { text: string; className: string } | null = null;
+      if (item.caughtTrap) {
+        if (!trapAlreadyMarked) {
+          trapAlreadyMarked = true;
+          trapLabel = { text: '識破暗門', className: 'text-ink' };
+        } else {
+          const isFinal = idx === evaluations.length - 1;
+          trapLabel = {
+            text: isFinal ? '收尾' : '穩固勝局',
+            className: 'text-muted',
+          };
+        }
+      }
+      return { item, trapLabel };
+    });
+  }, [evaluations]);
 
   useEffect(() => {
     if (view === 'dialogue' && transcript.length > 2) {
@@ -96,6 +124,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     setCaughtTrap(false);
     setRuleBrokenCount(0);
     setMood('靜候開口');
+    setHasOpponentMood(false);
     setEnding(null);
     setDraft('');
     setErrorText('');
@@ -200,6 +229,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           score,
           caughtTrap,
           ruleBrokenCount,
+          previous_mood: hasOpponentMood ? mood : '',
           history,
           userMessage,
           session: sessionData
@@ -236,31 +266,44 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           id: `${activeStory.id}-model-${currentTurn}`,
           kind: 'opponent',
           speaker: activeStory.opponent_name,
+          action: data.action || undefined,
           text: data.line,
           mood: data.mood,
         },
       ];
 
-      // Insert Turn 3 twist stage cue right after turn 2 reply so the player feels it before speaking line 3.
-      if (!data.isFinished && currentTurn === 2 && activeStory.turn3_twist) {
-        nextEntries.push({
-          id: `${activeStory.id}-twist-turn3`,
-          kind: 'stage',
-          text: activeStory.turn3_twist,
-        });
+      // Insert Turn 3 twist stage cue generated dynamically (or score-branched fallback).
+      if (!data.isFinished && currentTurn === 2) {
+        const twistText =
+          data.turn_twist ||
+          (data.nextScore >= 2
+            ? activeStory.turn3_twist_swayed
+            : activeStory.turn3_twist);
+        if (twistText) {
+          nextEntries.push({
+            id: `${activeStory.id}-twist-turn3`,
+            kind: 'stage',
+            text: twistText,
+          });
+        }
       }
+
+      const historyModelText = data.action
+        ? `（${data.action}）${data.line}`
+        : data.line;
 
       setTranscript(nextEntries);
       setHistory([
         ...history,
         { role: 'user', text: userMessage },
-        { role: 'model', text: data.line },
+        { role: 'model', text: historyModelText },
       ]);
       setEvaluations([
         ...evaluations,
         {
           turn: currentTurn,
           userMessage,
+          action: data.action || '',
           line: data.line,
           mood: data.mood,
           delta: data.delta,
@@ -274,6 +317,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       setCaughtTrap(data.nextCaughtTrap);
       setRuleBrokenCount(data.nextRuleBrokenCount);
       setMood(data.mood);
+      setHasOpponentMood(true);
       if (data.ending) {
         setEnding(data.ending);
       } else {
@@ -311,11 +355,11 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
             {/* Left 5 columns: Title and thin-line vertical story menu */}
             <section className="flex flex-col lg:col-span-5 lg:sticky lg:top-16">
               <div>
-                <h1 className="font-kai text-5xl tracking-[0.14em] text-ink sm:text-6xl">
-                  五句話
+                <h1 className="font-kai text-5xl tracking-[0.18em] text-ink sm:text-6xl">
+                  動搖
                 </h1>
                 <p className="mt-5 max-w-[24em] text-base leading-relaxed text-muted">
-                  沒有預設選項，只有五次開口的機會。靠說服、交易或洞察改變對手的決定，同時避開禁忌與字面暗門。
+                  沒有預設選項，只有五次開口的機會。靠說服、交易或洞察動搖對手的決定，同時避開禁忌與字面暗門。
                 </p>
               </div>
 
@@ -468,14 +512,14 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                     isFinished ? 'text-muted' : 'text-ink'
                   }`}
                 >
-                  {formatRemainingText(completedTurns, isFinished)}
+                  {formatRemainingText(displayedTurns, isFinished)}
                 </span>
               </div>
             </div>
           </header>
 
           {/* Pure screenplay transcript */}
-          <main className="mx-auto flex w-full max-w-[44rem] flex-1 flex-col px-5 pb-10 pt-8 sm:px-8 sm:pt-12">
+          <main className="mx-auto flex w-full max-w-[44rem] flex-1 flex-col px-5 pb-8 pt-8 sm:px-8 sm:pt-12">
             <div className="mb-8 flex items-center justify-between text-xs text-muted sm:hidden">
               <span>{activeStory.opponent_name}</span>
               <span>神情：{mood}</span>
@@ -503,6 +547,11 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                         </span>
                         {entry.mood && <span>{entry.mood}</span>}
                       </div>
+                      {entry.action && (
+                        <p className="reading-prose text-sm leading-[1.8] text-muted">
+                          （{entry.action}）
+                        </p>
+                      )}
                       <p className="reading-prose font-kai text-[1.1875rem] leading-[1.95] text-ink sm:text-[1.25rem]">
                         {entry.text}
                       </p>
@@ -539,16 +588,70 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
               <div ref={transcriptEndRef} />
             </div>
 
-            {/* Bottom action area */}
-            <div className="mt-12 border-t border-rule pt-7">
+            {/* Known ammo strip sits above the sticky composer so it stays accessible without crowding mobile viewports */}
+            {!isFinished && (
+              <section className="mt-10 border-t border-rule pt-5">
+                <button
+                  type="button"
+                  onClick={() => setShowAmmo((prev) => !prev)}
+                  aria-expanded={showAmmo}
+                  className="flex w-full items-center justify-between text-start text-xs tracking-[0.16em] text-muted transition-colors hover:text-ink"
+                >
+                  <span>已知手牌</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span>{showAmmo ? '收起' : '展開'}</span>
+                    {showAmmo ? (
+                      <ChevronUp
+                        className="h-3.5 w-3.5"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronDown
+                        className="h-3.5 w-3.5"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                </button>
+                {showAmmo && (
+                  <ul className="mt-3 space-y-2 text-sm leading-relaxed text-muted">
+                    {activeAmmo.map((item, idx) => (
+                      <li key={idx} className="flex gap-2.5">
+                        <span className="font-kai shrink-0 text-ink/70">
+                          {CHINESE_NUMERALS[idx + 1] ?? idx + 1}、
+                        </span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="mt-3 text-xs leading-relaxed text-ochre">
+                  禁忌：{activeStory.redline}
+                </p>
+              </section>
+            )}
+          </main>
+
+          {/* Sticky bottom composer bar: always visible with solid paper surface and hairline top rule */}
+          <div className="sticky bottom-0 z-10 border-t border-rule bg-paper">
+            <div className="mx-auto max-w-[44rem] px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 sm:px-8">
               {isFinished ? (
-                <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
                   <p className="text-sm text-muted">
                     {ruleBrokenCount >= 2
                       ? '禁忌已被兩度觸碰，這段對話就此打住。'
-                      : '五句話已說盡，結局與逐句批註已經備妥。'}
+                      : '五句已盡，結局與逐句批註已經備妥。'}
                   </p>
                   <div className="flex flex-wrap items-center gap-6">
+                    <button
+                      type="button"
+                      onClick={() => startStory(activeStory)}
+                      className="text-sm text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
+                    >
+                      直接重演
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -559,105 +662,56 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                     >
                       看結局
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => startStory(activeStory)}
-                      className="text-sm text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
-                    >
-                      直接重演
-                    </button>
                   </div>
                 </div>
               ) : (
-                <div className="space-y-6">
-                  {/* Minimal known-ammo hand strip */}
-                  <div className="border-b border-rule pb-5">
-                    <button
-                      type="button"
-                      onClick={() => setShowAmmo((prev) => !prev)}
-                      aria-expanded={showAmmo}
-                      className="flex w-full items-center justify-between text-start text-xs tracking-[0.16em] text-muted transition-colors hover:text-ink"
-                    >
-                      <span>已知手牌</span>
-                      <span className="inline-flex items-center gap-1">
-                        <span>{showAmmo ? '收起' : '展開'}</span>
-                        {showAmmo ? (
-                          <ChevronUp
-                            className="h-3.5 w-3.5"
-                            strokeWidth={1.5}
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <ChevronDown
-                            className="h-3.5 w-3.5"
-                            strokeWidth={1.5}
-                            aria-hidden="true"
-                          />
-                        )}
-                      </span>
-                    </button>
-                    {showAmmo && (
-                      <ul className="mt-3 space-y-2 text-sm leading-relaxed text-muted">
-                        {activeAmmo.map((item, idx) => (
-                          <li key={idx} className="flex gap-2.5">
-                            <span className="font-kai shrink-0 text-ink/70">
-                              {CHINESE_NUMERALS[idx + 1] ?? idx + 1}、
-                            </span>
-                            <span>{item}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    <p className="mt-3 text-xs leading-relaxed text-ochre">
-                      禁忌：{activeStory.redline}
+                <form
+                  ref={composerFormRef}
+                  onSubmit={submitLine}
+                  className="space-y-3"
+                >
+                  <label htmlFor={inputId} className="sr-only-label">
+                    寫下你的第{CHINESE_NUMERALS[Math.min(TOTAL_TURNS, completedTurns + 1)] ?? completedTurns + 1}句話
+                  </label>
+                  <textarea
+                    ref={textareaRef}
+                    id={inputId}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={handleComposerKeyDown}
+                    disabled={submitting}
+                    maxLength={400}
+                    placeholder={
+                      submitting
+                        ? `${activeStory.opponent_name}正在斟酌……`
+                        : `寫下你的第${CHINESE_NUMERALS[Math.min(TOTAL_TURNS, completedTurns + 1)] ?? completedTurns + 1}句話……`
+                    }
+                    className="underline-composer"
+                  />
+
+                  {errorText && (
+                    <p role="alert" className="text-sm text-ochre">
+                      {errorText}
                     </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <span className="text-xs text-muted">
+                      已說 {CHINESE_NUMERALS[displayedTurns] ?? displayedTurns} 句，尚餘{' '}
+                      {CHINESE_NUMERALS[remainingTurns] ?? remainingTurns} 句
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={submitting || !draft.trim()}
+                      className="ink-button"
+                    >
+                      {submitting ? '斟酌中……' : '說出口'}
+                    </button>
                   </div>
-
-                  {/* Underline composer */}
-                  <form
-                    ref={composerFormRef}
-                    onSubmit={submitLine}
-                    className="space-y-4"
-                  >
-                    <label htmlFor={inputId} className="sr-only-label">
-                      寫下你的第{CHINESE_NUMERALS[completedTurns + 1] ?? completedTurns + 1}句話
-                    </label>
-                    <textarea
-                      ref={textareaRef}
-                      id={inputId}
-                      value={draft}
-                      onChange={(e) => setDraft(e.target.value)}
-                      onKeyDown={handleComposerKeyDown}
-                      disabled={submitting}
-                      maxLength={400}
-                      placeholder={`寫下你的第${CHINESE_NUMERALS[completedTurns + 1] ?? completedTurns + 1}句話……`}
-                      className="underline-composer"
-                    />
-
-                    {errorText && (
-                      <p role="alert" className="text-sm text-ochre">
-                        {errorText}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
-                      <span className="text-xs text-muted">
-                        已說 {CHINESE_NUMERALS[completedTurns] ?? completedTurns} 句，尚餘{' '}
-                        {CHINESE_NUMERALS[Math.max(0, TOTAL_TURNS - completedTurns)] ?? 0} 句
-                      </span>
-                      <button
-                        type="submit"
-                        disabled={submitting || !draft.trim()}
-                        className="ink-button"
-                      >
-                        {submitting ? '斟酌中……' : '說出口'}
-                      </button>
-                    </div>
-                  </form>
-                </div>
+                </form>
               )}
             </div>
-          </main>
+          </div>
         </div>
       )}
 
@@ -728,15 +782,17 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
               逐句批註
             </h2>
             <ol className="mt-6 divide-y divide-rule border-t border-rule">
-              {evaluations.map((item) => (
+              {evaluationsWithTags.map(({ item, trapLabel }) => (
                 <li key={item.turn} className="py-6">
                   <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
                     <span className="tracking-[0.16em] text-muted">
                       第{CHINESE_NUMERALS[item.turn] ?? item.turn}句・神情「{item.mood}」
                     </span>
                     <div className="flex flex-wrap items-center gap-3">
-                      {item.caughtTrap && (
-                        <span className="text-ink">識破暗門</span>
+                      {trapLabel && (
+                        <span className={trapLabel.className}>
+                          {trapLabel.text}
+                        </span>
                       )}
                       {item.ruleBroken && (
                         <span className="text-ochre">觸犯禁忌</span>
@@ -753,7 +809,12 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                   <p className="reading-prose mt-3 text-base leading-relaxed text-ink">
                     你：「{item.userMessage}」
                   </p>
-                  <p className="reading-prose mt-2 font-kai text-base leading-relaxed text-muted">
+                  {item.action && (
+                    <p className="reading-prose mt-2 text-sm leading-relaxed text-muted">
+                      （{item.action}）
+                    </p>
+                  )}
+                  <p className="reading-prose mt-1.5 font-kai text-base leading-relaxed text-muted">
                     {activeStory.opponent_name}：{item.line}
                   </p>
                   <p className="reading-prose mt-3 border-l border-rule pl-3 text-sm leading-relaxed text-muted">

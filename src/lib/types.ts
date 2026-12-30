@@ -37,6 +37,7 @@ export interface StoryDefinition {
   opening_stage: string;
   opening_line: string;
   turn3_twist: string;
+  turn3_twist_swayed: string;
   endings: Record<EndingKind, StoryEndingCopy>;
 }
 
@@ -54,6 +55,7 @@ export interface PublicStoryDefinition {
   opening_stage: string;
   opening_line: string;
   turn3_twist: string;
+  turn3_twist_swayed: string;
 }
 
 export interface HistoryEntry {
@@ -67,6 +69,7 @@ export interface TurnRequest {
   score: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
+  previous_mood?: string;
   history: HistoryEntry[];
   userMessage: string;
   session?: Partial<SessionData>;
@@ -75,6 +78,7 @@ export interface TurnRequest {
 export interface TurnEvaluation {
   turn: number;
   userMessage: string;
+  action: string;
   line: string;
   mood: string;
   delta: -1 | 0 | 1 | 2;
@@ -97,8 +101,10 @@ export interface EndingReveal {
 
 export interface TurnResponse {
   turn: number;
+  action: string;
   line: string;
   mood: string;
+  turn_twist: string;
   delta: -1 | 0 | 1 | 2;
   rule_broken: boolean;
   caught_trap: boolean;
@@ -112,7 +118,14 @@ export interface TurnResponse {
 
 export type TranscriptEntry =
   | { id: string; kind: 'stage'; text: string }
-  | { id: string; kind: 'opponent'; speaker: string; text: string; mood?: string }
+  | {
+      id: string;
+      kind: 'opponent';
+      speaker: string;
+      action?: string;
+      text: string;
+      mood?: string;
+    }
   | {
       id: string;
       kind: 'player';

@@ -2,11 +2,11 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: '五句話',
+  title: '動搖',
   description:
-    '無預設選項的五回合文字談判遊戲。五句之內，憑說服、交易與洞察改變對手的決定，同時避開紅線與文字暗門。',
+    '無預設選項的五回合文字談判遊戲。五句之內，憑說服、交易與洞察動搖對手的決定，同時避開禁忌紅線與文字暗門。',
   icons: {
-    icon: '/favicon.svg?v=20261230',
+    icon: '/favicon.svg?v=20261230b',
   },
 };
 

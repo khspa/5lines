@@ -1,6 +1,6 @@
-# 《五句話》
+# 《動搖》
 
-無預設選項的五回合文字談判遊戲。玩家在每個情境中只有五句話的機會，必須靠說服、交易或洞察改變對手的決定，同時避開禁忌紅線與文字暗門。
+無預設選項的五回合文字談判遊戲。玩家在每個情境中只有五句話的機會，必須靠說服、交易或洞察動搖對手的決定，同時避開禁忌紅線與文字暗門。
 
 完整規格見 [SPEC.md](./SPEC.md)。
 
@@ -24,6 +24,6 @@ npm run build
 
 - 專案：`project-94a6c114-6d13-4efd-a21`
 - 區域：`asia-east1`
-- 服務：`five-lines`
+- 服務：`sway`（舊服務 `five-lines` 仍保留以免影響既有連結）
 - 機密：`GEMINI_API_KEY`（透過 Secret Manager 掛載）
 - CI/CD：`.github/workflows/deploy-cloudrun.yml`（需於 GitHub repo 設定 `GCP_WIF_PROVIDER` 與 `GCP_SERVICE_ACCOUNT` variables）
