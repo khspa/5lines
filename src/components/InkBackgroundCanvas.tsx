@@ -1,0 +1,442 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
+
+export type InkScene = 'lobby' | 'ferry' | 'phone' | 'bus';
+
+interface InkBackgroundCanvasProps {
+  scene: InkScene;
+}
+
+interface FloatingGlyph {
+  char: string;
+  side: 'left' | 'right';
+  offsetRatio: number;
+  y: number;
+  speed: number;
+  size: number;
+  driftPhase: number;
+  driftAmp: number;
+  maxAlpha: number;
+  rotation: number;
+}
+
+interface OarRipple {
+  x: number;
+  y: number;
+  rx: number;
+  maxRx: number;
+  alpha: number;
+  speed: number;
+}
+
+interface SignalRing {
+  r: number;
+  maxR: number;
+  alpha: number;
+  speed: number;
+}
+
+interface StaticLine {
+  y: number;
+  width: number;
+  phase: number;
+  speed: number;
+  alpha: number;
+}
+
+interface TunnelBand {
+  z: number;
+  speed: number;
+}
+
+const LOBBY_GLYPHS = ['言', '搖', '心', '默', '問', '諾', '渡', '燈', '詞', '止'];
+
+function createLobbyGlyphs(width: number, height: number): FloatingGlyph[] {
+  return LOBBY_GLYPHS.map((char, index) => {
+    const side: 'left' | 'right' = index % 2 === 0 ? 'left' : 'right';
+    const slot = Math.floor(index / 2);
+    return {
+      char,
+      side,
+      offsetRatio: 0.03 + ((slot * 37) % 13) / 100,
+      y: ((index + 0.5) / LOBBY_GLYPHS.length) * Math.max(height, 700),
+      speed: 10 + (index % 4) * 3.5,
+      size: width < 640 ? 44 + (index % 3) * 14 : 68 + (index % 3) * 24,
+      driftPhase: index * 1.15,
+      driftAmp: 8 + (index % 3) * 5,
+      maxAlpha: 0.085 + (index % 3) * 0.015,
+      rotation: ((index % 5) - 2) * 0.035,
+    };
+  });
+}
+
+function createStaticLines(height: number): StaticLine[] {
+  const count = 16;
+  return Array.from({ length: count }, (_, i) => ({
+    y: (i / count) * height + 24,
+    width: 36 + ((i * 29) % 110),
+    phase: i * 0.9,
+    speed: 1.8 + (i % 5) * 0.65,
+    alpha: 0.05 + (i % 4) * 0.018,
+  }));
+}
+
+export default function InkBackgroundCanvas({ scene }: InkBackgroundCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sceneRef = useRef<InkScene>(scene);
+
+  useEffect(() => {
+    sceneRef.current = scene;
+  }, [scene]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reducedMotion = motionQuery.matches;
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    let glyphs = createLobbyGlyphs(width, height);
+    let staticLines = createStaticLines(height);
+    let oarRipples: OarRipple[] = [];
+    let signalRings: SignalRing[] = [
+      { r: 40, maxR: 380, alpha: 0.09, speed: 24 },
+      { r: 170, maxR: 380, alpha: 0.09, speed: 24 },
+      { r: 295, maxR: 380, alpha: 0.09, speed: 24 },
+    ];
+    let tunnelBands: TunnelBand[] = Array.from({ length: 6 }, (_, i) => ({
+      z: (i + 1) / 6,
+      speed: 0.095,
+    }));
+
+    let nextRippleTimer = 1.1;
+    let flowOffset = 0;
+    let elapsed = 0;
+    let lastTs = performance.now();
+    let rafId = 0;
+
+    function resize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas!.width = Math.floor(width * dpr);
+      canvas!.height = Math.floor(height * dpr);
+      canvas!.style.width = `${width}px`;
+      canvas!.style.height = `${height}px`;
+      ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+      glyphs = createLobbyGlyphs(width, height);
+      staticLines = createStaticLines(height);
+      if (reducedMotion) {
+        renderFrame(false);
+      }
+    }
+
+    function drawLobby(dt: number, animate: boolean) {
+      ctx!.save();
+      ctx!.textAlign = 'center';
+      ctx!.textBaseline = 'middle';
+      const inkBase = '20, 20, 20';
+
+      for (const g of glyphs) {
+        if (animate) {
+          g.y -= g.speed * dt;
+          if (g.y < -g.size * 1.4) {
+            g.y = height + g.size * 1.1;
+          }
+        }
+
+        const progress = Math.max(0, Math.min(1, g.y / Math.max(height, 1)));
+        // Smooth fade in near bottom, peak mid-lower, dissolve and soften near top.
+        const fadeIn = Math.min(1, (1 - progress) * 3.2);
+        const fadeOut = Math.pow(progress, 0.85);
+        const alpha = g.maxAlpha * Math.min(fadeIn, fadeOut) * 1.25;
+        if (alpha <= 0.004) continue;
+
+        const edgeX =
+          g.side === 'left'
+            ? Math.max(38, width * g.offsetRatio)
+            : Math.min(width - 38, width * (1 - g.offsetRatio));
+        const swayX = Math.sin(elapsed * 0.4 + g.driftPhase) * g.driftAmp;
+        const x = edgeX + swayX;
+
+        // Simulate soft ink bleed / defocus cheaply via layered translucent passes (no slow ctx.filter).
+        const bleed = (1 - progress) * 7;
+        ctx!.save();
+        ctx!.translate(x, g.y);
+        ctx!.rotate(g.rotation + Math.sin(elapsed * 0.25 + g.driftPhase) * 0.02);
+        ctx!.font = `400 ${g.size}px "LXGW WenKai TC", "Kaiti TC", "STKaiti", serif`;
+
+        ctx!.fillStyle = `rgba(${inkBase}, ${(alpha * 0.42).toFixed(4)})`;
+        ctx!.fillText(g.char, -bleed * 0.45, 0);
+        ctx!.fillText(g.char, bleed * 0.45, 0);
+
+        ctx!.fillStyle = `rgba(${inkBase}, ${(alpha * 0.65).toFixed(4)})`;
+        ctx!.fillText(g.char, 0, 0);
+        ctx!.restore();
+      }
+      ctx!.restore();
+    }
+
+    function drawFerry(dt: number, animate: boolean) {
+      if (animate) {
+        flowOffset = (flowOffset + dt * 26) % 90;
+        nextRippleTimer -= dt;
+        if (nextRippleTimer <= 0 && oarRipples.length < 6) {
+          const isLeft = Math.random() < 0.5;
+          const x = isLeft
+            ? Math.max(30, width * (0.06 + Math.random() * 0.14))
+            : Math.min(width - 30, width * (0.8 + Math.random() * 0.14));
+          oarRipples.push({
+            x,
+            y: height * (0.18 + Math.random() * 0.66),
+            rx: 12,
+            maxRx: 78 + Math.random() * 58,
+            alpha: 0.095,
+            speed: 19 + Math.random() * 10,
+          });
+          nextRippleTimer = 2.1 + Math.random() * 2.2;
+        }
+      }
+
+      ctx!.save();
+      ctx!.lineWidth = 1;
+
+      // Flowing vertical-drifting ink river ripples hugging both margins.
+      const bandWidth = Math.min(260, width * 0.24);
+      const spacing = 45;
+      const linesCount = Math.ceil(height / spacing) + 3;
+
+      for (const side of ['left', 'right'] as const) {
+        for (let i = -1; i < linesCount; i += 1) {
+          const baseY = i * spacing + flowOffset;
+          const edgeFade = Math.sin((baseY / Math.max(height, 1)) * Math.PI);
+          const alpha = 0.038 + Math.max(0, edgeFade) * 0.036;
+          ctx!.strokeStyle = `rgba(20, 20, 20, ${alpha.toFixed(4)})`;
+          ctx!.beginPath();
+
+          const segments = 14;
+          for (let s = 0; s <= segments; s += 1) {
+            const t = s / segments;
+            const x =
+              side === 'left'
+                ? t * bandWidth
+                : width - t * bandWidth;
+            const wave =
+              Math.sin(t * 5.2 + elapsed * 0.65 + i * 0.7) * 5.5 +
+              Math.cos(t * 2.8 - elapsed * 0.4 + i * 0.4) * 3;
+            const y = baseY + wave;
+            if (s === 0) ctx!.moveTo(x, y);
+            else ctx!.lineTo(x, y);
+          }
+          ctx!.stroke();
+        }
+      }
+
+      // Occasional expanding elliptical oar ripples along the banks.
+      const nextRipples: OarRipple[] = [];
+      for (const r of oarRipples) {
+        if (animate) {
+          r.rx += r.speed * dt;
+        }
+        const life = 1 - r.rx / r.maxRx;
+        if (life <= 0.02) continue;
+
+        const strokeAlpha = r.alpha * life;
+        ctx!.strokeStyle = `rgba(20, 20, 20, ${strokeAlpha.toFixed(4)})`;
+        ctx!.beginPath();
+        ctx!.ellipse(r.x, r.y, r.rx, r.rx * 0.34, 0, 0, Math.PI * 2);
+        ctx!.stroke();
+
+        if (r.rx > 28) {
+          ctx!.strokeStyle = `rgba(20, 20, 20, ${(strokeAlpha * 0.55).toFixed(4)})`;
+          ctx!.beginPath();
+          ctx!.ellipse(r.x, r.y, r.rx * 0.64, r.rx * 0.22, 0, 0, Math.PI * 2);
+          ctx!.stroke();
+        }
+
+        nextRipples.push(r);
+      }
+      oarRipples = nextRipples;
+      ctx!.restore();
+    }
+
+    function drawPhone(dt: number, animate: boolean) {
+      ctx!.save();
+      const originX = width * 0.94;
+      const originY = height * 0.1;
+      const maxRadius = Math.max(280, Math.min(width, height) * 0.55);
+
+      ctx!.lineWidth = 1;
+      for (const ring of signalRings) {
+        ring.maxR = maxRadius;
+        if (animate) {
+          ring.r += ring.speed * dt;
+          if (ring.r > ring.maxR) {
+            ring.r = 16;
+          }
+        }
+        const life = 1 - ring.r / ring.maxR;
+        const alpha = 0.095 * Math.sin(life * Math.PI);
+        if (alpha <= 0.003) continue;
+
+        ctx!.strokeStyle = `rgba(20, 20, 20, ${alpha.toFixed(4)})`;
+        ctx!.beginPath();
+        ctx!.arc(originX, originY, ring.r, Math.PI * 0.48, Math.PI * 1.15);
+        ctx!.stroke();
+      }
+
+      // Faint subtle vibrating horizontal static ink lines along the left margin.
+      for (let i = 0; i < staticLines.length; i += 1) {
+        const line = staticLines[i];
+        const wobble = animate
+          ? Math.sin(elapsed * line.speed + line.phase) * 2.2
+          : 0;
+        const stretch = animate
+          ? Math.sin(elapsed * (line.speed * 0.6) + line.phase * 1.7) * 18
+          : 0;
+        const len = Math.max(20, Math.min(width * 0.2, line.width + stretch));
+        const y = line.y + wobble;
+
+        const grad = ctx!.createLinearGradient(0, y, len, y);
+        grad.addColorStop(0, `rgba(20, 20, 20, ${line.alpha.toFixed(4)})`);
+        grad.addColorStop(1, 'rgba(20, 20, 20, 0)');
+        ctx!.strokeStyle = grad;
+        ctx!.lineWidth = i % 5 === 0 ? 1.4 : 0.9;
+        ctx!.beginPath();
+        ctx!.moveTo(0, y);
+        ctx!.lineTo(len, y);
+        ctx!.stroke();
+      }
+
+      ctx!.restore();
+    }
+
+    function drawBus(dt: number, animate: boolean) {
+      ctx!.save();
+      const centerX = width * 0.5;
+      const horizonY = height * 0.42;
+
+      // Subtle vertical-perspective tunnel wall shadow rails along both outer edges.
+      const leftRailTop = width * 0.22;
+      const rightRailTop = width * 0.78;
+
+      ctx!.strokeStyle = 'rgba(20, 20, 20, 0.055)';
+      ctx!.lineWidth = 1;
+      for (const offset of [0, 32, 68]) {
+        ctx!.beginPath();
+        ctx!.moveTo(Math.max(0, leftRailTop - offset), 0);
+        ctx!.lineTo(Math.max(0, 12 + offset * 0.6), height);
+        ctx!.stroke();
+
+        ctx!.beginPath();
+        ctx!.moveTo(Math.min(width, rightRailTop + offset), 0);
+        ctx!.lineTo(Math.min(width, width - 12 - offset * 0.6), height);
+        ctx!.stroke();
+      }
+
+      // Sweeping overhead tunnel light bands (faint translucent ink bands passing outward/downward).
+      for (const band of tunnelBands) {
+        if (animate) {
+          band.z += band.speed * dt;
+          if (band.z > 1.05) band.z -= 1.05;
+        }
+        const depth = Math.pow(Math.max(0.01, band.z), 1.9);
+        const y = horizonY - (1 - depth) * height * 0.48 + depth * height * 0.62;
+        const alpha = 0.055 * Math.sin(Math.min(1, band.z) * Math.PI);
+        if (alpha <= 0.004) continue;
+
+        const halfW = Math.min(width * 0.48, 80 + depth * width * 0.44);
+        const thickness = 2 + depth * 6;
+
+        // Left & right side streaks leave the center reading column airy and calm.
+        const segLen = Math.min(150, halfW * 0.34);
+        ctx!.fillStyle = `rgba(20, 20, 20, ${alpha.toFixed(4)})`;
+        ctx!.fillRect(centerX - halfW, y, segLen, thickness);
+        ctx!.fillRect(centerX + halfW - segLen, y, segLen, thickness);
+
+        // Very faint overhead crossbar shadow.
+        ctx!.fillStyle = `rgba(20, 20, 20, ${(alpha * 0.35).toFixed(4)})`;
+        ctx!.fillRect(centerX - halfW * 0.42, Math.max(0, y - height * 0.24), halfW * 0.84, Math.max(1, thickness * 0.45));
+      }
+
+      ctx!.restore();
+    }
+
+    function renderFrame(animate: boolean) {
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+      if (animate) elapsed += dt;
+
+      ctx!.clearRect(0, 0, width, height);
+
+      const currentScene = sceneRef.current;
+      if (currentScene === 'lobby') {
+        drawLobby(dt, animate);
+      } else if (currentScene === 'ferry') {
+        drawFerry(dt, animate);
+      } else if (currentScene === 'phone') {
+        drawPhone(dt, animate);
+      } else if (currentScene === 'bus') {
+        drawBus(dt, animate);
+      }
+    }
+
+    function tick() {
+      renderFrame(true);
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    function handleMotionChange(event: MediaQueryListEvent) {
+      reducedMotion = event.matches;
+      window.cancelAnimationFrame(rafId);
+      if (reducedMotion) {
+        renderFrame(false);
+      } else {
+        lastTs = performance.now();
+        rafId = window.requestAnimationFrame(tick);
+      }
+    }
+
+    resize();
+    window.addEventListener('resize', resize);
+    motionQuery.addEventListener('change', handleMotionChange);
+
+    if (reducedMotion) {
+      renderFrame(false);
+    } else {
+      lastTs = performance.now();
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      motionQuery.removeEventListener('change', handleMotionChange);
+    };
+  }, []);
+
+  // Re-draw static frame when scene changes under prefers-reduced-motion.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    window.dispatchEvent(new Event('resize'));
+  }, [scene]);
+
+  return (
+    <canvas
+      id="ink-bg-canvas"
+      ref={canvasRef}
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-0 h-full w-full"
+    />
+  );
+}

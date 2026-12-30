@@ -1,8 +1,18 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, ChevronUp, MessageSquare } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  MessageSquare,
+  RotateCcw,
+  Square,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import type {
+  EndingKind,
   EndingReveal,
   HistoryEntry,
   PublicStoryDefinition,
@@ -13,7 +23,9 @@ import type {
   TurnEvaluation,
   TurnResponse,
 } from '@/lib/types';
+import { soundEngine, type SoundScene } from '@/lib/soundEngine';
 import FeedbackDialog from './FeedbackDialog';
+import InkBackgroundCanvas, { type InkScene } from './InkBackgroundCanvas';
 
 const TOTAL_TURNS = 5;
 const CHINESE_NUMERALS = ['零', '一', '二', '三', '四', '五'] as const;
@@ -23,7 +35,7 @@ type ViewMode = 'lobby' | 'initializing' | 'dialogue' | 'ending';
 function formatRemainingText(displayedTurns: number, isFinished: boolean): string {
   if (isFinished) return '對話已止';
   const left = Math.max(0, TOTAL_TURNS - displayedTurns);
-  return `剩餘${CHINESE_NUMERALS[left] ?? left}句`;
+  return `剩餘 ${left} 句`;
 }
 
 function formatDeltaLabel(delta: -1 | 0 | 1 | 2): string {
@@ -47,6 +59,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const [view, setView] = useState<ViewMode>('lobby');
   const [selectedId, setSelectedId] = useState<StoryId>(stories[0].id);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
 
   // Active session state
   const [activeStory, setActiveStory] = useState<PublicStoryDefinition>(stories[0]);
@@ -76,8 +89,17 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     : submitting
       ? Math.min(TOTAL_TURNS, completedTurns + 1)
       : completedTurns;
-  const remainingTurns = Math.max(0, TOTAL_TURNS - displayedTurns);
   const activeAmmo = sessionData?.player_ammo ?? activeStory.player_ammo;
+
+  const currentInkScene: InkScene =
+    view === 'lobby' ? 'lobby' : activeStory.id;
+
+  const lastOpponentIndex = useMemo(() => {
+    for (let i = transcript.length - 1; i >= 0; i -= 1) {
+      if (transcript[i].kind === 'opponent') return i;
+    }
+    return -1;
+  }, [transcript]);
 
   // Deduplicate trap tags so only the first turn where caughtTrap transitions false -> true shows 「識破暗門」.
   const evaluationsWithTags = useMemo(() => {
@@ -100,6 +122,35 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     });
   }, [evaluations]);
 
+  // Sync persisted sound preference, first-gesture unlock, and tab visibility.
+  useEffect(() => {
+    setSoundEnabled(soundEngine.isEnabled());
+
+    const handleFirstGesture = () => {
+      soundEngine.unlock();
+    };
+    const handleVisibility = () => {
+      soundEngine.handleVisibilityChange(document.hidden);
+    };
+
+    window.addEventListener('pointerdown', handleFirstGesture, { once: true });
+    window.addEventListener('keydown', handleFirstGesture, { once: true });
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  // Crossfade procedural ambient bed smoothly with active scene.
+  useEffect(() => {
+    const soundScene: SoundScene =
+      view === 'lobby' ? 'lobby' : view === 'ending' ? 'off' : activeStory.id;
+    soundEngine.setScene(soundScene);
+  }, [view, activeStory.id]);
+
   useEffect(() => {
     if (view === 'dialogue' && transcript.length > 2) {
       transcriptEndRef.current?.scrollIntoView({
@@ -109,7 +160,13 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     }
   }, [transcript.length, submitting, isFinished, view]);
 
+  function toggleSound() {
+    const next = soundEngine.setEnabled(!soundEnabled, true);
+    setSoundEnabled(next);
+  }
+
   async function startStory(story: PublicStoryDefinition) {
+    soundEngine.unlock();
     const requestId = initRequestRef.current + 1;
     initRequestRef.current = requestId;
 
@@ -192,6 +249,48 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
+  function finishEarly() {
+    if (submitting) return;
+    let kind: EndingKind = 'failed';
+    let title = '提前結束';
+    let subtitle = '主動離席';
+    let epilogue =
+      '你選擇在五句用盡之前收住了話頭。對手沒有多問，只靜靜看著你的背影淡入暮色——這場談判留下未竟的餘音。';
+
+    if (ruleBrokenCount >= 2) {
+      kind = 'broken';
+      title = '觸犯禁忌';
+      subtitle = '談判破裂';
+      epilogue = '禁忌已被兩度觸碰，對方不再聽你多說半句。';
+    } else if (score >= 3 && caughtTrap) {
+      kind = 'perfect';
+      title = '提前收官';
+      subtitle = '勝局已定';
+      epilogue =
+        '話音雖止，但對手早已鬆動，暗門也已封牢。無須多費唇舌，這場談判已經塵埃落定。';
+    } else if (score >= 3) {
+      kind = 'narrow';
+      title = '提前離席';
+      subtitle = '留有伏筆';
+      epilogue =
+        '你感覺到對方已經動搖，卻未能把最後那道字面縫隙完全封死便選擇轉身離開。';
+    }
+
+    setEnding({
+      kind,
+      title,
+      subtitle,
+      epilogue,
+      hiddenAgenda: sessionData?.hidden_agenda || '（本局因提前結束，未展開完整交鋒）',
+      trapClause: sessionData?.trap_clause || '（本局因提前結束，尚未觸發完整暗門檢定）',
+      finalScore: score,
+      caughtTrap,
+      ruleBrokenCount,
+    });
+    setView('ending');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
   async function submitLine(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting || isFinished) return;
@@ -202,6 +301,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       return;
     }
 
+    soundEngine.unlock();
     const currentTurn = completedTurns + 1;
     setSubmitting(true);
     setErrorText('');
@@ -334,6 +434,14 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     }
   }
 
+  function handleDraftChange(event: React.ChangeEvent<HTMLTextAreaElement>) {
+    const nextValue = event.target.value;
+    if (nextValue.length > draft.length) {
+      soundEngine.playTypeClick();
+    }
+    setDraft(nextValue);
+  }
+
   function handleComposerKeyDown(
     event: React.KeyboardEvent<HTMLTextAreaElement>
   ) {
@@ -347,310 +455,330 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     }
   }
 
+  const SoundToggleButton = (
+    <button
+      type="button"
+      onClick={toggleSound}
+      aria-pressed={soundEnabled}
+      className="inline-flex shrink-0 items-center gap-1.5 text-xs tracking-wider text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink sm:text-sm"
+    >
+      {soundEnabled ? (
+        <Volume2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+      ) : (
+        <VolumeX className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+      )}
+      <span>{soundEnabled ? '音效：開' : '音效：關'}</span>
+    </button>
+  );
+
   return (
-    <div className="min-h-[100dvh] bg-paper text-ink">
-      {view === 'lobby' && (
-        <main className="mx-auto flex min-h-[100dvh] max-w-6xl flex-col justify-between px-6 py-12 sm:px-10 md:px-14 lg:py-16">
-          <div className="grid flex-1 items-start gap-12 lg:grid-cols-12 lg:gap-16">
-            {/* Left 5 columns: Title and thin-line vertical story menu */}
-            <section className="flex flex-col lg:col-span-5 lg:sticky lg:top-16">
-              <div>
-                <h1 className="font-kai text-5xl tracking-[0.18em] text-ink sm:text-6xl">
-                  動搖
-                </h1>
-                <p className="mt-5 max-w-[24em] text-base leading-relaxed text-muted">
-                  沒有預設選項，只有五次開口的機會。靠說服、交易或洞察動搖對手的決定，同時避開禁忌與字面暗門。
-                </p>
-              </div>
+    <div className="relative min-h-[100dvh] bg-paper text-ink">
+      <InkBackgroundCanvas scene={currentInkScene} />
 
-              <nav
-                aria-label="選擇劇目"
-                className="mt-12 border-t border-rule"
-              >
-                <ul className="divide-y divide-rule">
-                  {stories.map((story) => {
-                    const isSelected = story.id === selectedStory.id;
-                    return (
-                      <li key={story.id}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedId(story.id)}
-                          aria-current={isSelected ? 'true' : undefined}
-                          className={`group flex w-full items-baseline gap-4 border-l-2 py-5 pl-5 pr-2 text-start transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
-                            isSelected
-                              ? 'border-ink text-ink'
-                              : 'border-transparent text-muted hover:border-rule hover:text-ink'
-                          }`}
-                        >
-                          <span className="font-kai shrink-0 text-sm tracking-widest">
-                            {story.order}
-                          </span>
-                          <span className="flex-1">
-                            <span
-                              className={`block font-kai text-xl tracking-wide ${
-                                isSelected ? 'text-ink' : 'text-muted group-hover:text-ink'
-                              }`}
-                            >
-                              {story.title}
-                            </span>
-                            <span className="mt-1 block text-xs tracking-widest text-muted">
-                              {story.place}・{story.opponent_name}
-                            </span>
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </nav>
-            </section>
+      <div className="relative z-10 min-h-[100dvh]">
+        {view === 'lobby' && (
+          <main className="mx-auto flex min-h-[100dvh] max-w-6xl flex-col justify-between px-6 py-10 sm:px-10 md:px-14 lg:py-14">
+            <div className="mb-8 flex justify-end">{SoundToggleButton}</div>
 
-            {/* Right 7 columns: Selected story focus */}
-            <article className="border-t border-rule pt-8 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-14 lg:pt-2">
-              <p className="text-xs tracking-[0.2em] text-muted">
-                第{selectedStory.order}幕・{selectedStory.place}・對手：{selectedStory.opponent_name}
-              </p>
-
-              <h2 className="headline-balance mt-4 font-kai text-3xl tracking-wide text-ink sm:text-4xl">
-                {selectedStory.title}
-              </h2>
-
-              <p className="reading-prose mt-7 text-base leading-[1.9] text-muted">
-                {selectedStory.opening_stage}
-              </p>
-
-              <div className="mt-9 space-y-6 border-y border-rule py-7">
+            <div className="grid flex-1 items-start gap-12 lg:grid-cols-12 lg:gap-16">
+              {/* Left 5 columns: Title and thin-line vertical story menu */}
+              <section className="flex flex-col lg:col-span-5 lg:sticky lg:top-16">
                 <div>
-                  <h3 className="text-xs tracking-[0.18em] text-muted">
-                    此幕目的
-                  </h3>
-                  <p className="reading-prose mt-2 text-base leading-relaxed text-ink">
-                    {selectedStory.goal}
+                  <h1 className="font-kai text-5xl tracking-[0.18em] text-ink sm:text-6xl">
+                    動搖
+                  </h1>
+                  <p className="mt-5 max-w-[24em] text-base leading-relaxed text-muted">
+                    沒有預設選項，只有五次開口的機會。靠說服、交易或洞察動搖對手的決定，同時避開禁忌與字面暗門。
                   </p>
                 </div>
 
-                <div>
-                  <h3 className="text-xs tracking-[0.18em] text-ochre">
-                    禁忌紅線
-                  </h3>
-                  <p className="reading-prose mt-2 text-base leading-relaxed text-ochre">
-                    {selectedStory.redline}
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-10 flex flex-wrap items-center gap-6">
-                <button
-                  type="button"
-                  onClick={() => startStory(selectedStory)}
-                  className="ink-button"
+                <nav
+                  aria-label="選擇劇目"
+                  className="mt-12 border-t border-rule"
                 >
-                  開始這一段對話
-                </button>
-                <span className="text-xs tracking-widest text-muted">
-                  每局重新開局・入場附三條線索手牌
-                </span>
-              </div>
-            </article>
-          </div>
+                  <ul className="divide-y divide-rule">
+                    {stories.map((story) => {
+                      const isSelected = story.id === selectedStory.id;
+                      return (
+                        <li key={story.id}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedId(story.id)}
+                            aria-current={isSelected ? 'true' : undefined}
+                            className={`group flex w-full items-baseline gap-4 border-l-2 py-5 pl-5 pr-2 text-start transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
+                              isSelected
+                                ? 'border-ink text-ink'
+                                : 'border-transparent text-muted hover:border-rule hover:text-ink'
+                            }`}
+                          >
+                            <span className="font-kai shrink-0 text-sm tracking-widest">
+                              {story.order}
+                            </span>
+                            <span className="flex-1">
+                              <span
+                                className={`block font-kai text-xl tracking-wide ${
+                                  isSelected
+                                    ? 'text-ink'
+                                    : 'text-muted group-hover:text-ink'
+                                }`}
+                              >
+                                {story.title}
+                              </span>
+                              <span className="mt-1 block text-xs tracking-widest text-muted">
+                                {story.place}・{story.opponent_name}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </nav>
+              </section>
 
-          <footer className="mt-14 flex items-center justify-between border-t border-rule pt-6 text-xs text-muted">
-            <span>預設繁體中文書面語；輸入廣東話時對方會自動轉為口語回應。</span>
-            <button
-              type="button"
-              onClick={() => setFeedbackOpen(true)}
-              className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
-            >
-              <MessageSquare
-                className="h-3.5 w-3.5"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <span>意見回饋</span>
-            </button>
-          </footer>
-        </main>
-      )}
+              {/* Right 7 columns: Selected story focus */}
+              <article className="border-t border-rule pt-8 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-14 lg:pt-2">
+                <p className="text-xs tracking-[0.2em] text-muted">
+                  第{selectedStory.order}幕・{selectedStory.place}・對手：{selectedStory.opponent_name}
+                </p>
 
-      {view === 'initializing' && (
-        <main className="mx-auto flex min-h-[100dvh] max-w-[44rem] flex-col items-center justify-center px-6 text-center">
-          <p className="font-kai text-xl tracking-[0.14em] text-ink">
-            {activeStory.loading_text}
-          </p>
-        </main>
-      )}
+                <h2 className="headline-balance mt-4 font-kai text-3xl tracking-wide text-ink sm:text-4xl">
+                  {selectedStory.title}
+                </h2>
 
-      {view === 'dialogue' && (
-        <div className="flex min-h-[100dvh] flex-col bg-paper">
-          {/* Minimal single-line top bar */}
-          <header className="sticky top-0 z-10 border-b border-rule bg-paper">
-            <div className="mx-auto flex max-w-[44rem] items-center justify-between gap-4 px-5 py-4 sm:px-8">
+                <p className="reading-prose mt-7 text-base leading-[1.9] text-muted">
+                  {selectedStory.opening_stage}
+                </p>
+
+                <div className="mt-9 space-y-6 border-y border-rule py-7">
+                  <div>
+                    <h3 className="text-xs tracking-[0.18em] text-muted">
+                      此幕目的
+                    </h3>
+                    <p className="reading-prose mt-2 text-base leading-relaxed text-ink">
+                      {selectedStory.goal}
+                    </p>
+                  </div>
+
+                  <div>
+                    <h3 className="text-xs tracking-[0.18em] text-ochre">
+                      禁忌紅線
+                    </h3>
+                    <p className="reading-prose mt-2 text-base leading-relaxed text-ochre">
+                      {selectedStory.redline}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-9 flex flex-wrap items-center gap-6">
+                  <button
+                    type="button"
+                    onClick={() => startStory(selectedStory)}
+                    className="ink-button"
+                  >
+                    開始這一段對話
+                  </button>
+                  <span className="text-xs tracking-widest text-muted">
+                    每局重新開局・入場附三條線索手牌
+                  </span>
+                </div>
+              </article>
+            </div>
+
+            <footer className="mt-14 flex items-center justify-between border-t border-rule pt-6 text-xs text-muted">
+              <span>預設繁體中文書面語；輸入廣東話時對方會自動轉為口語回應。</span>
               <button
                 type="button"
-                onClick={backToLobby}
-                className="inline-flex shrink-0 items-center gap-1.5 text-sm text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+                onClick={() => setFeedbackOpen(true)}
+                className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
               >
-                <ArrowLeft
-                  className="h-4 w-4"
+                <MessageSquare
+                  className="h-3.5 w-3.5"
                   strokeWidth={1.5}
                   aria-hidden="true"
                 />
-                <span>回大廳</span>
+                <span>意見回饋</span>
               </button>
+            </footer>
+          </main>
+        )}
 
-              <div className="min-w-0 truncate text-center font-kai text-base text-ink sm:text-lg">
-                {activeStory.title}
-              </div>
+        {view === 'initializing' && (
+          <main className="mx-auto flex min-h-[100dvh] max-w-[44rem] flex-col items-center justify-center px-6 text-center">
+            <p className="font-kai text-xl tracking-[0.14em] text-ink">
+              {activeStory.loading_text}
+            </p>
+          </main>
+        )}
 
-              <div className="flex shrink-0 items-center gap-3 text-xs sm:text-sm">
-                <span className="hidden text-muted sm:inline">{mood}</span>
-                <span className="hidden text-rule sm:inline" aria-hidden="true">
-                  ｜
-                </span>
-                <span
-                  className={`font-kai tracking-wider ${
-                    isFinished ? 'text-muted' : 'text-ink'
-                  }`}
+        {view === 'dialogue' && (
+          <div className="flex min-h-[100dvh] flex-col">
+            {/* Minimal top bar: back, title, sound toggle ONLY */}
+            <header className="sticky top-0 z-20 border-b border-rule bg-paper">
+              <div className="mx-auto flex max-w-[44rem] items-center justify-between gap-4 px-5 py-4 sm:px-8">
+                <button
+                  type="button"
+                  onClick={backToLobby}
+                  className="inline-flex shrink-0 items-center gap-1.5 text-sm text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
                 >
-                  {formatRemainingText(displayedTurns, isFinished)}
-                </span>
+                  <ArrowLeft
+                    className="h-4 w-4"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  <span>回大廳</span>
+                </button>
+
+                <div className="min-w-0 truncate text-center font-kai text-base text-ink sm:text-lg">
+                  {activeStory.title}
+                </div>
+
+                {SoundToggleButton}
               </div>
-            </div>
-          </header>
+            </header>
 
-          {/* Pure screenplay transcript */}
-          <main className="mx-auto flex w-full max-w-[44rem] flex-1 flex-col px-5 pb-8 pt-8 sm:px-8 sm:pt-12">
-            <div className="mb-8 flex items-center justify-between text-xs text-muted sm:hidden">
-              <span>{activeStory.opponent_name}</span>
-              <span>神情：{mood}</span>
-            </div>
+            {/* Pure screenplay transcript */}
+            <main className="mx-auto flex w-full max-w-[44rem] flex-1 flex-col px-5 pb-8 pt-8 sm:px-8 sm:pt-12">
+              <div className="space-y-8" aria-live="polite">
+                {transcript.map((entry, idx) => {
+                  if (entry.kind === 'stage') {
+                    return (
+                      <p
+                        key={entry.id}
+                        className="reading-prose border-l border-rule pl-4 text-sm leading-[1.9] text-muted"
+                      >
+                        {entry.text}
+                      </p>
+                    );
+                  }
 
-            <div className="space-y-8" aria-live="polite">
-              {transcript.map((entry) => {
-                if (entry.kind === 'stage') {
-                  return (
-                    <p
-                      key={entry.id}
-                      className="reading-prose border-l border-rule pl-4 text-sm leading-[1.9] text-muted"
-                    >
-                      {entry.text}
-                    </p>
-                  );
-                }
-
-                if (entry.kind === 'opponent') {
-                  return (
-                    <section key={entry.id} className="space-y-2">
-                      <div className="flex items-baseline gap-3 text-xs text-muted">
-                        <span className="tracking-[0.16em] text-ink">
-                          {entry.speaker}
-                        </span>
-                        {entry.mood && <span>{entry.mood}</span>}
-                      </div>
-                      {entry.action && (
-                        <p className="reading-prose text-sm leading-[1.8] text-muted">
-                          （{entry.action}）
+                  if (entry.kind === 'opponent') {
+                    const isLatest = idx === lastOpponentIndex;
+                    return (
+                      <section key={entry.id} className="space-y-2">
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted">
+                          <span className="tracking-[0.16em] text-ink">
+                            {entry.speaker}
+                          </span>
+                          <span>{isLatest ? mood : entry.mood}</span>
+                          {isLatest && (
+                            <>
+                              <span className="text-rule" aria-hidden="true">
+                                ｜
+                              </span>
+                              <span
+                                className={`font-kai tracking-wider ${
+                                  isFinished ? 'text-muted' : 'text-ink'
+                                }`}
+                              >
+                                {formatRemainingText(displayedTurns, isFinished)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {entry.action && (
+                          <p className="reading-prose text-sm leading-[1.8] text-muted">
+                            （{entry.action}）
+                          </p>
+                        )}
+                        <p className="reading-prose font-kai text-[1.1875rem] leading-[1.95] text-ink sm:text-[1.25rem]">
+                          {entry.text}
                         </p>
-                      )}
-                      <p className="reading-prose font-kai text-[1.1875rem] leading-[1.95] text-ink sm:text-[1.25rem]">
+                      </section>
+                    );
+                  }
+
+                  return (
+                    <section key={entry.id} className="space-y-1.5 pl-6 sm:pl-10">
+                      <div className="flex items-baseline gap-3 text-xs text-muted">
+                        <span className="tracking-[0.16em]">你</span>
+                        <span>第{CHINESE_NUMERALS[entry.turn] ?? entry.turn}句</span>
+                        {entry.ruleBroken && (
+                          <span className="text-ochre">
+                            {(entry.ruleBrokenTotal ?? 0) >= 2
+                              ? '再度觸犯禁忌'
+                              : '觸犯禁忌一次'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="reading-prose text-base leading-[1.85] text-ink">
                         {entry.text}
                       </p>
                     </section>
                   );
-                }
+                })}
 
-                return (
-                  <section key={entry.id} className="space-y-1.5 pl-6 sm:pl-10">
-                    <div className="flex items-baseline gap-3 text-xs text-muted">
-                      <span className="tracking-[0.16em]">你</span>
-                      <span>第{CHINESE_NUMERALS[entry.turn] ?? entry.turn}句</span>
-                      {entry.ruleBroken && (
-                        <span className="text-ochre">
-                          {(entry.ruleBrokenTotal ?? 0) >= 2
-                            ? '再度觸犯禁忌'
-                            : '觸犯禁忌一次'}
-                        </span>
-                      )}
-                    </div>
-                    <p className="reading-prose text-base leading-[1.85] text-ink">
-                      {entry.text}
-                    </p>
-                  </section>
-                );
-              })}
-
-              {submitting && (
-                <p className="text-sm tracking-widest text-muted">
-                  {activeStory.opponent_name}正在斟酌……
-                </p>
-              )}
-
-              <div ref={transcriptEndRef} />
-            </div>
-
-            {/* Known ammo strip sits above the sticky composer so it stays accessible without crowding mobile viewports */}
-            {!isFinished && (
-              <section className="mt-10 border-t border-rule pt-5">
-                <button
-                  type="button"
-                  onClick={() => setShowAmmo((prev) => !prev)}
-                  aria-expanded={showAmmo}
-                  className="flex w-full items-center justify-between text-start text-xs tracking-[0.16em] text-muted transition-colors hover:text-ink"
-                >
-                  <span>已知手牌</span>
-                  <span className="inline-flex items-center gap-1">
-                    <span>{showAmmo ? '收起' : '展開'}</span>
-                    {showAmmo ? (
-                      <ChevronUp
-                        className="h-3.5 w-3.5"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <ChevronDown
-                        className="h-3.5 w-3.5"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                    )}
-                  </span>
-                </button>
-                {showAmmo && (
-                  <ul className="mt-3 space-y-2 text-sm leading-relaxed text-muted">
-                    {activeAmmo.map((item, idx) => (
-                      <li key={idx} className="flex gap-2.5">
-                        <span className="font-kai shrink-0 text-ink/70">
-                          {CHINESE_NUMERALS[idx + 1] ?? idx + 1}、
-                        </span>
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <p className="mt-3 text-xs leading-relaxed text-ochre">
-                  禁忌：{activeStory.redline}
-                </p>
-              </section>
-            )}
-          </main>
-
-          {/* Sticky bottom composer bar: always visible with solid paper surface and hairline top rule */}
-          <div className="sticky bottom-0 z-10 border-t border-rule bg-paper">
-            <div className="mx-auto max-w-[44rem] px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 sm:px-8">
-              {isFinished ? (
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <p className="text-sm text-muted">
-                    {ruleBrokenCount >= 2
-                      ? '禁忌已被兩度觸碰，這段對話就此打住。'
-                      : '五句已盡，結局與逐句批註已經備妥。'}
+                {submitting && (
+                  <p className="text-sm tracking-widest text-muted">
+                    {activeStory.opponent_name}正在斟酌……
                   </p>
-                  <div className="flex flex-wrap items-center gap-6">
+                )}
+
+                <div ref={transcriptEndRef} />
+              </div>
+
+              {/* Known ammo strip above sticky composer */}
+              {!isFinished && (
+                <section className="mt-10 border-t border-rule pt-5">
+                  <button
+                    type="button"
+                    onClick={() => setShowAmmo((prev) => !prev)}
+                    aria-expanded={showAmmo}
+                    className="flex w-full items-center justify-between text-start text-xs tracking-[0.16em] text-muted transition-colors hover:text-ink"
+                  >
+                    <span>已知手牌</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span>{showAmmo ? '收起' : '展開'}</span>
+                      {showAmmo ? (
+                        <ChevronUp
+                          className="h-3.5 w-3.5"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ChevronDown
+                          className="h-3.5 w-3.5"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                  </button>
+                  {showAmmo && (
+                    <ul className="mt-3 space-y-2 text-sm leading-relaxed text-muted">
+                      {activeAmmo.map((item, idx) => (
+                        <li key={idx} className="flex gap-2.5">
+                          <span className="font-kai shrink-0 text-ink/70">
+                            {CHINESE_NUMERALS[idx + 1] ?? idx + 1}、
+                          </span>
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="mt-3 text-xs leading-relaxed text-ochre">
+                    禁忌：{activeStory.redline}
+                  </p>
+                </section>
+              )}
+            </main>
+
+            {/* Sticky bottom composer bar */}
+            <div className="sticky bottom-0 z-20 border-t border-rule bg-paper">
+              <div className="mx-auto max-w-[44rem] px-5 pb-[max(1.125rem,env(safe-area-inset-bottom))] pt-3.5 sm:px-8">
+                {isFinished ? (
+                  <div className="flex flex-wrap items-center justify-between gap-4">
                     <button
                       type="button"
                       onClick={() => startStory(activeStory)}
-                      className="text-sm text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
+                      className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-ink"
                     >
-                      直接重演
+                      <RotateCcw
+                        className="h-3.5 w-3.5"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>重來一次</span>
                     </button>
                     <button
                       type="button"
@@ -663,207 +791,238 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                       看結局
                     </button>
                   </div>
-                </div>
-              ) : (
-                <form
-                  ref={composerFormRef}
-                  onSubmit={submitLine}
-                  className="space-y-3"
-                >
-                  <label htmlFor={inputId} className="sr-only-label">
-                    寫下你的第{CHINESE_NUMERALS[Math.min(TOTAL_TURNS, completedTurns + 1)] ?? completedTurns + 1}句話
-                  </label>
-                  <textarea
-                    ref={textareaRef}
-                    id={inputId}
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={handleComposerKeyDown}
-                    disabled={submitting}
-                    maxLength={400}
-                    placeholder={
-                      submitting
-                        ? `${activeStory.opponent_name}正在斟酌……`
-                        : `寫下你的第${CHINESE_NUMERALS[Math.min(TOTAL_TURNS, completedTurns + 1)] ?? completedTurns + 1}句話……`
-                    }
-                    className="underline-composer"
-                  />
-
-                  {errorText && (
-                    <p role="alert" className="text-sm text-ochre">
-                      {errorText}
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <span className="text-xs text-muted">
-                      已說 {CHINESE_NUMERALS[displayedTurns] ?? displayedTurns} 句，尚餘{' '}
-                      {CHINESE_NUMERALS[remainingTurns] ?? remainingTurns} 句
-                    </span>
-                    <button
-                      type="submit"
-                      disabled={submitting || !draft.trim()}
-                      className="ink-button"
+                ) : (
+                  <div className="space-y-3">
+                    <form
+                      ref={composerFormRef}
+                      onSubmit={submitLine}
+                      className="flex flex-col gap-3 sm:flex-row sm:items-end"
                     >
-                      {submitting ? '斟酌中……' : '說出口'}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+                      <div className="min-w-0 flex-1">
+                        <label htmlFor={inputId} className="sr-only-label">
+                          寫下你的第{CHINESE_NUMERALS[Math.min(TOTAL_TURNS, completedTurns + 1)] ?? completedTurns + 1}句話
+                        </label>
+                        <textarea
+                          ref={textareaRef}
+                          id={inputId}
+                          value={draft}
+                          onChange={handleDraftChange}
+                          onKeyDown={handleComposerKeyDown}
+                          disabled={submitting}
+                          maxLength={400}
+                          placeholder={
+                            submitting
+                              ? `${activeStory.opponent_name}正在斟酌……`
+                              : `寫下你的第${CHINESE_NUMERALS[Math.min(TOTAL_TURNS, completedTurns + 1)] ?? completedTurns + 1}句話……`
+                          }
+                          className="underline-composer py-2.5 pl-3 pr-2"
+                        />
+                      </div>
 
-      {view === 'ending' && ending && (
-        <main className="mx-auto max-w-[44rem] px-5 py-12 sm:px-8 sm:py-16">
-          <div className="flex items-center justify-between border-b border-rule pb-5 text-sm">
-            <button
-              type="button"
-              onClick={backToLobby}
-              className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-ink"
-            >
-              <ArrowLeft
-                className="h-4 w-4"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <span>回大廳</span>
-            </button>
-            <span className="font-kai text-muted">{activeStory.title}</span>
-          </div>
-
-          <header className="mt-10 space-y-3">
-            <p className="text-xs tracking-[0.2em] text-muted">
-              終局・{ending.subtitle}
-            </p>
-            <h1
-              className={`headline-balance font-kai text-4xl tracking-[0.12em] sm:text-5xl ${
-                ending.kind === 'broken' ? 'text-ochre' : 'text-ink'
-              }`}
-            >
-              {ending.title}
-            </h1>
-            <p className="reading-prose pt-4 font-kai text-[1.1875rem] leading-[1.95] text-ink">
-              {ending.epilogue}
-            </p>
-          </header>
-
-          {/* Truth dossier */}
-          <section className="mt-12 space-y-6 border-y border-rule py-8">
-            <div>
-              <h2 className="text-xs tracking-[0.18em] text-muted">
-                對手真正的執念
-              </h2>
-              <p className="reading-prose mt-2 text-base leading-[1.85] text-ink">
-                {ending.hiddenAgenda}
-              </p>
-            </div>
-            <div>
-              <h2 className="text-xs tracking-[0.18em] text-ochre">
-                暗藏的字面暗門
-              </h2>
-              <p className="reading-prose mt-2 text-base leading-[1.85] text-ink">
-                {ending.trapClause}
-              </p>
-              <p className="mt-2 text-xs text-muted">
-                此局結果：
-                {ending.caughtTrap ? '已成功識破並封堵' : '未能完全封堵'}
-                {ending.ruleBrokenCount > 0
-                  ? `・觸犯禁忌 ${CHINESE_NUMERALS[ending.ruleBrokenCount] ?? ending.ruleBrokenCount} 次`
-                  : '・未曾觸犯禁忌'}
-              </p>
-            </div>
-          </section>
-
-          {/* Turn-by-turn script review */}
-          <section className="mt-12">
-            <h2 className="font-kai text-2xl tracking-wider text-ink">
-              逐句批註
-            </h2>
-            <ol className="mt-6 divide-y divide-rule border-t border-rule">
-              {evaluationsWithTags.map(({ item, trapLabel }) => (
-                <li key={item.turn} className="py-6">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                    <span className="tracking-[0.16em] text-muted">
-                      第{CHINESE_NUMERALS[item.turn] ?? item.turn}句・神情「{item.mood}」
-                    </span>
-                    <div className="flex flex-wrap items-center gap-3">
-                      {trapLabel && (
-                        <span className={trapLabel.className}>
-                          {trapLabel.text}
-                        </span>
-                      )}
-                      {item.ruleBroken && (
-                        <span className="text-ochre">觸犯禁忌</span>
-                      )}
-                      <span
-                        className={
-                          item.delta < 0 ? 'text-ochre' : 'text-muted'
-                        }
+                      <button
+                        type="submit"
+                        disabled={submitting || !draft.trim()}
+                        className="ink-button shrink-0 self-end"
                       >
-                        {formatDeltaLabel(item.delta)}
-                      </span>
+                        {submitting ? '斟酌中……' : '說出口'}
+                      </button>
+                    </form>
+
+                    {errorText && (
+                      <p role="alert" className="text-sm text-ochre">
+                        {errorText}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between pt-0.5 text-xs text-muted">
+                      <button
+                        type="button"
+                        onClick={() => startStory(activeStory)}
+                        disabled={submitting}
+                        className="inline-flex items-center gap-1.5 transition-colors hover:text-ink disabled:opacity-40"
+                      >
+                        <RotateCcw
+                          className="h-3.5 w-3.5"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>重來一次</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={finishEarly}
+                        disabled={submitting}
+                        className="inline-flex items-center gap-1.5 transition-colors hover:text-ink disabled:opacity-40"
+                      >
+                        <Square
+                          className="h-3 w-3"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>提前結束這段對話</span>
+                      </button>
                     </div>
                   </div>
-                  <p className="reading-prose mt-3 text-base leading-relaxed text-ink">
-                    你：「{item.userMessage}」
-                  </p>
-                  {item.action && (
-                    <p className="reading-prose mt-2 text-sm leading-relaxed text-muted">
-                      （{item.action}）
-                    </p>
-                  )}
-                  <p className="reading-prose mt-1.5 font-kai text-base leading-relaxed text-muted">
-                    {activeStory.opponent_name}：{item.line}
-                  </p>
-                  <p className="reading-prose mt-3 border-l border-rule pl-3 text-sm leading-relaxed text-muted">
-                    批註：{item.marginNote}
-                  </p>
-                </li>
-              ))}
-            </ol>
-          </section>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
-          <div className="mt-12 flex flex-wrap items-center justify-between gap-6 border-t border-rule pt-8">
-            <div className="flex flex-wrap items-center gap-6">
-              <button
-                type="button"
-                onClick={() => startStory(activeStory)}
-                className="ink-button"
-              >
-                重演這一幕
-              </button>
+        {view === 'ending' && ending && (
+          <main className="mx-auto max-w-[44rem] px-5 py-12 sm:px-8 sm:py-16">
+            <div className="flex items-center justify-between border-b border-rule pb-5 text-sm">
               <button
                 type="button"
                 onClick={backToLobby}
-                className="text-sm text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
+                className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-ink"
               >
-                換一幕試試
+                <ArrowLeft
+                  className="h-4 w-4"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+                <span>回大廳</span>
               </button>
+              <span className="font-kai text-muted">{activeStory.title}</span>
+              {SoundToggleButton}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setFeedbackOpen(true)}
-              className="inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-ink"
-            >
-              <MessageSquare
-                className="h-3.5 w-3.5"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <span>意見回饋</span>
-            </button>
-          </div>
-        </main>
-      )}
+            <header className="mt-10 space-y-3">
+              <p className="text-xs tracking-[0.2em] text-muted">
+                終局・{ending.subtitle}
+              </p>
+              <h1
+                className={`headline-balance font-kai text-4xl tracking-[0.12em] sm:text-5xl ${
+                  ending.kind === 'broken' ? 'text-ochre' : 'text-ink'
+                }`}
+              >
+                {ending.title}
+              </h1>
+              <p className="reading-prose pt-4 font-kai text-[1.1875rem] leading-[1.95] text-ink">
+                {ending.epilogue}
+              </p>
+            </header>
 
-      <FeedbackDialog
-        open={feedbackOpen}
-        storyId={view === 'lobby' ? selectedStory.id : activeStory.id}
-        onClose={() => setFeedbackOpen(false)}
-      />
+            {/* Truth dossier */}
+            <section className="mt-12 space-y-6 border-y border-rule py-8">
+              <div>
+                <h2 className="text-xs tracking-[0.18em] text-muted">
+                  對手真正的執念
+                </h2>
+                <p className="reading-prose mt-2 text-base leading-[1.85] text-ink">
+                  {ending.hiddenAgenda}
+                </p>
+              </div>
+              <div>
+                <h2 className="text-xs tracking-[0.18em] text-ochre">
+                  暗藏的字面暗門
+                </h2>
+                <p className="reading-prose mt-2 text-base leading-[1.85] text-ink">
+                  {ending.trapClause}
+                </p>
+                <p className="mt-2 text-xs text-muted">
+                  此局結果：
+                  {ending.caughtTrap ? '已成功識破並封堵' : '未能完全封堵'}
+                  {ending.ruleBrokenCount > 0
+                    ? `・觸犯禁忌 ${CHINESE_NUMERALS[ending.ruleBrokenCount] ?? ending.ruleBrokenCount} 次`
+                    : '・未曾觸犯禁忌'}
+                </p>
+              </div>
+            </section>
+
+            {/* Turn-by-turn script review */}
+            {evaluationsWithTags.length > 0 && (
+              <section className="mt-12">
+                <h2 className="font-kai text-2xl tracking-wider text-ink">
+                  逐句批註
+                </h2>
+                <ol className="mt-6 divide-y divide-rule border-t border-rule">
+                  {evaluationsWithTags.map(({ item, trapLabel }) => (
+                    <li key={item.turn} className="py-6">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                        <span className="tracking-[0.16em] text-muted">
+                          第{CHINESE_NUMERALS[item.turn] ?? item.turn}句・神情「{item.mood}」
+                        </span>
+                        <div className="flex flex-wrap items-center gap-3">
+                          {trapLabel && (
+                            <span className={trapLabel.className}>
+                              {trapLabel.text}
+                            </span>
+                          )}
+                          {item.ruleBroken && (
+                            <span className="text-ochre">觸犯禁忌</span>
+                          )}
+                          <span
+                            className={
+                              item.delta < 0 ? 'text-ochre' : 'text-muted'
+                            }
+                          >
+                            {formatDeltaLabel(item.delta)}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="reading-prose mt-3 text-base leading-relaxed text-ink">
+                        你：「{item.userMessage}」
+                      </p>
+                      {item.action && (
+                        <p className="reading-prose mt-2 text-sm leading-relaxed text-muted">
+                          （{item.action}）
+                        </p>
+                      )}
+                      <p className="reading-prose mt-1.5 font-kai text-base leading-relaxed text-muted">
+                        {activeStory.opponent_name}：{item.line}
+                      </p>
+                      <p className="reading-prose mt-3 border-l border-rule pl-3 text-sm leading-relaxed text-muted">
+                        批註：{item.marginNote}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
+
+            <div className="mt-12 flex flex-wrap items-center justify-between gap-6 border-t border-rule pt-8">
+              <div className="flex flex-wrap items-center gap-6">
+                <button
+                  type="button"
+                  onClick={() => startStory(activeStory)}
+                  className="ink-button"
+                >
+                  重演這一幕
+                </button>
+                <button
+                  type="button"
+                  onClick={backToLobby}
+                  className="text-sm text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
+                >
+                  換一幕試試
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setFeedbackOpen(true)}
+                className="inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-ink"
+              >
+                <MessageSquare
+                  className="h-3.5 w-3.5"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+                <span>意見回饋</span>
+              </button>
+            </div>
+          </main>
+        )}
+
+        <FeedbackDialog
+          open={feedbackOpen}
+          storyId={view === 'lobby' ? selectedStory.id : activeStory.id}
+          onClose={() => setFeedbackOpen(false)}
+        />
+      </div>
     </div>
   );
 }
