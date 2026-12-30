@@ -1,0 +1,63 @@
+name: Deploy 5lines to Cloud Run
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - '.agents/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cloudrun-five-lines
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT_ID: project-94a6c114-6d13-4efd-a21
+  GCP_REGION: asia-east1
+  CLOUD_RUN_SERVICE: five-lines
+
+jobs:
+  deploy:
+    name: Build & Deploy (Cloud Run)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Workload Identity configuration
+        id: check_wif
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          DEPLOY_SA: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$WIF_PROVIDER" ] || [ -z "$DEPLOY_SA" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GCP_WIF_PROVIDER 或 GCP_SERVICE_ACCOUNT 尚未設定，已跳過自動部署。完成一次性 WIF IAM 設定後推送至 main 即可自動部署。"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check_wif.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (WIF)
+        if: steps.check_wif.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy source to Cloud Run
+        if: steps.check_wif.outputs.configured == 'true'
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+          region: ${{ env.GCP_REGION }}
+          service: ${{ env.CLOUD_RUN_SERVICE }}
+          source: .
+          flags: --quiet --allow-unauthenticated --set-secrets=GEMINI_API_KEY=GEMINI_API_KEY:latest

@@ -1,0 +1,146 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --paper: #f8f8f6;
+  --ink: #141414;
+  --muted: #6e6e6a;
+  --rule: #dfdfda;
+  --ochre: #8a5a2b;
+  --font-kai: 'LXGW WenKai TC', 'Kaiti TC', 'STKaiti', 'DFKai-SB', serif;
+  --font-sans: 'PingFang HK', 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans TC', sans-serif;
+}
+
+html {
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  background-color: var(--paper);
+  color: var(--ink);
+  line-height: 1.7;
+  text-align: start;
+  overflow-x: clip;
+}
+
+.font-kai {
+  font-family: var(--font-kai);
+  font-size-adjust: from-font;
+}
+
+.reading-prose {
+  max-width: 65ch;
+  text-wrap: pretty;
+}
+
+.headline-balance {
+  text-wrap: balance;
+}
+
+/* Signature black-square action button with Kai white text and crisp invert hover */
+.ink-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--ink);
+  color: var(--paper);
+  border: 1px solid var(--ink);
+  font-family: var(--font-kai);
+  font-size: 1.125rem;
+  line-height: 1.4;
+  letter-spacing: 0.08em;
+  padding: 0.875rem 2rem;
+  border-radius: 0;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    opacity 180ms ease;
+  cursor: pointer;
+}
+
+.ink-button:hover:not(:disabled) {
+  background-color: var(--paper);
+  color: var(--ink);
+}
+
+.ink-button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.ink-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Auto-sizing underline textarea */
+.underline-composer {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-block-size: 2.8lh;
+  max-block-size: 8lh;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.7;
+  padding: 0.5rem 0;
+  resize: none;
+  transition: border-color 180ms ease;
+}
+
+.underline-composer::placeholder {
+  color: var(--muted);
+}
+
+.underline-composer:focus {
+  outline: none;
+  border-bottom-color: var(--ink);
+}
+
+/* Native modal dialog scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+  background-color: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  padding: 0;
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 3rem);
+  overflow-y: auto;
+}
+
+dialog::backdrop {
+  background-color: rgb(20 20 20 / 0.28);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Visually hidden utility for accessible labels */
+.sr-only-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-button,
+  .underline-composer {
+    transition: none;
+  }
+}
