@@ -223,7 +223,7 @@ export default function FeedbackDialog({
                   rel="noopener noreferrer"
                   className="underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
                 >
-                  或前往 itch.io 公開討論 →
+                  或前往 itch.io →
                 </a>
               </p>
             )}
@@ -304,7 +304,7 @@ export default function FeedbackDialog({
                   rel="noopener noreferrer"
                   className="text-xs text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
                 >
-                  或前往 itch.io 公開討論 →
+                  或前往 itch.io →
                 </a>
               ) : (
                 <span />
