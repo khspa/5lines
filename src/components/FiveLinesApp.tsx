@@ -26,6 +26,7 @@ import type {
   TurnResponse,
 } from '@/lib/types';
 import { soundEngine, type SoundScene } from '@/lib/soundEngine';
+import EndingsDialog from './EndingsDialog';
 import FeedbackDialog, { FeedbackIconButton } from './FeedbackDialog';
 import InkBackgroundCanvas, { type InkScene } from './InkBackgroundCanvas';
 
@@ -113,6 +114,8 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const [view, setView] = useState<ViewMode>('lobby');
   const [selectedId, setSelectedId] = useState<StoryId>(stories[0].id);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [endingsDialogStory, setEndingsDialogStory] =
+    useState<PublicStoryDefinition | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
 
   // Persisted replayability progress (loaded after mount for hydration safety)
@@ -690,7 +693,14 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                       const bestLines = bestLinesMap[story.id];
                       const unlocked = unlockedEndingsMap[story.id] ?? [];
                       return (
-                        <li key={story.id}>
+                        <li
+                          key={story.id}
+                          className={`group flex items-start gap-2 border-l-2 pr-1 transition-colors ${
+                            isSelected
+                              ? 'border-ink'
+                              : 'border-transparent hover:border-rule'
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => {
@@ -710,44 +720,24 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                             onDoubleClick={() => startStory(story)}
                             title="雙擊直接進入"
                             aria-current={isSelected ? 'true' : undefined}
-                            className={`group flex w-full items-baseline gap-4 border-l-2 py-5 pl-5 pr-2 text-start transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
+                            className={`flex min-w-0 flex-1 items-baseline gap-4 py-5 pl-5 pr-1 text-start transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
                               isSelected
-                                ? 'border-ink text-ink'
-                                : 'border-transparent text-muted hover:border-rule hover:text-ink'
+                                ? 'text-ink'
+                                : 'text-muted hover:text-ink'
                             }`}
                           >
                             <span className="font-kai shrink-0 text-sm tracking-widest">
                               {story.order}
                             </span>
                             <span className="min-w-0 flex-1">
-                              <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                                <span
-                                  className={`font-kai text-xl tracking-wide ${
-                                    isSelected
-                                      ? 'text-ink'
-                                      : 'text-muted group-hover:text-ink'
-                                  }`}
-                                >
-                                  {story.title}
-                                </span>
-                                <span
-                                  className="inline-flex shrink-0 items-center gap-1.5"
-                                  aria-hidden="true"
-                                >
-                                  {ENDING_ORDER.map((kind) => {
-                                    const isUnlocked = unlocked.includes(kind);
-                                    return (
-                                      <span
-                                        key={kind}
-                                        className={`h-[6px] w-[6px] rounded-full border ${
-                                          isUnlocked
-                                            ? 'border-ink bg-ink'
-                                            : 'border-[#c4c4bd] bg-transparent'
-                                        }`}
-                                      />
-                                    );
-                                  })}
-                                </span>
+                              <span
+                                className={`block font-kai text-xl tracking-wide ${
+                                  isSelected
+                                    ? 'text-ink'
+                                    : 'text-muted group-hover:text-ink'
+                                }`}
+                              >
+                                {story.title}
                               </span>
                               <span className="mt-1 block text-xs tracking-widest text-muted">
                                 {story.place}・{story.opponent_name}
@@ -758,6 +748,29 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                                 </span>
                               )}
                             </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setEndingsDialogStory(story)}
+                            aria-label={`查看「${story.title}」結局進度與觸發條件`}
+                            title="查看結局紀錄"
+                            className="mt-[22px] inline-flex shrink-0 items-center gap-1.5 px-2 py-2 transition-opacity hover:opacity-65 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+                          >
+                            {ENDING_ORDER.map((kind) => {
+                              const isUnlocked = unlocked.includes(kind);
+                              return (
+                                <span
+                                  key={kind}
+                                  aria-hidden="true"
+                                  className={`h-[6px] w-[6px] rounded-full border ${
+                                    isUnlocked
+                                      ? 'border-ink bg-ink'
+                                      : 'border-[#c4c4bd] bg-transparent'
+                                  }`}
+                                />
+                              );
+                            })}
                           </button>
                         </li>
                       );
@@ -1290,6 +1303,19 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           open={feedbackOpen}
           storyId={view === 'lobby' ? selectedStory.id : activeStory.id}
           onClose={() => setFeedbackOpen(false)}
+        />
+
+        <EndingsDialog
+          story={endingsDialogStory}
+          unlocked={
+            endingsDialogStory
+              ? unlockedEndingsMap[endingsDialogStory.id] ?? []
+              : []
+          }
+          bestLines={
+            endingsDialogStory ? bestLinesMap[endingsDialogStory.id] : undefined
+          }
+          onClose={() => setEndingsDialogStory(null)}
         />
       </div>
     </div>
