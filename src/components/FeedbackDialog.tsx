@@ -3,6 +3,42 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
+const FORMSPREE_ENDPOINT = 'https://formspree.io/f/spakong@gmail.com';
+const ITCH_DISCUSS_URL = 'https://hk-gg.itch.io/';
+const PROJECT_ID = 'sway';
+
+export function FeedbackIconButton({
+  onClick,
+  className = '',
+}: {
+  onClick: () => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="意見回饋"
+      title="意見回饋"
+      className={`inline-flex shrink-0 items-center justify-center p-1 text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${className}`}
+    >
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </svg>
+    </button>
+  );
+}
+
 interface FeedbackDialogProps {
   open: boolean;
   storyId?: string;
@@ -11,22 +47,21 @@ interface FeedbackDialogProps {
 
 export default function FeedbackDialog({
   open,
-  storyId,
   onClose,
 }: FeedbackDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const onCloseRef = useRef(onClose);
   const titleId = useId();
+  const subjectId = useId();
   const messageId = useId();
-  const contactId = useId();
   const honeypotId = useId();
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
+  const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
-  const [contact, setContact] = useState('');
   const [website, setWebsite] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<'idle' | 'sent' | 'error'>('idle');
@@ -98,10 +133,19 @@ export default function FeedbackDialog({
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const trimmed = message.trim();
-    if (!trimmed) {
+    const trimmedMessage = message.trim();
+    if (!trimmedMessage) {
       setStatus('error');
-      setErrorText('請先寫下你的意見或建議。');
+      setErrorText('請先填寫內容。');
+      return;
+    }
+
+    // Silent honeypot drop for bots.
+    if (website.trim()) {
+      setStatus('sent');
+      setSubject('');
+      setMessage('');
+      setWebsite('');
       return;
     }
 
@@ -110,32 +154,33 @@ export default function FeedbackDialog({
     setErrorText('');
 
     try {
-      const res = await fetch('/api/feedback', {
+      const res = await fetch(FORMSPREE_ENDPOINT, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
         body: JSON.stringify({
-          message: trimmed,
-          contact: contact.trim(),
-          storyId: storyId || '',
+          project: PROJECT_ID,
+          subject: subject.trim(),
+          message: trimmedMessage,
           pageUrl: typeof window !== 'undefined' ? window.location.href : '',
-          website,
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
 
-      if (!res.ok || !data.ok) {
+      if (!res.ok) {
         setStatus('error');
-        setErrorText(data.error || '暫時未能送出，請稍後再試。');
+        setErrorText('暫時未能送出，請稍後再試。');
         return;
       }
 
       setStatus('sent');
+      setSubject('');
       setMessage('');
-      setContact('');
       setWebsite('');
     } catch {
       setStatus('error');
-      setErrorText('暫時無法連線，請稍後再試。');
+      setErrorText('暫時未能送出，請稍後再試。');
     } finally {
       setSubmitting(false);
     }
@@ -149,17 +194,12 @@ export default function FeedbackDialog({
     >
       <div className="p-7 sm:p-9">
         <div className="flex items-start justify-between gap-4 border-b border-rule pb-4">
-          <div>
-            <h1
-              id={titleId}
-              className="font-kai text-2xl tracking-wider text-ink"
-            >
-              意見回饋
-            </h1>
-            <p className="mt-1 text-sm text-muted">
-              若某段對話卡頓、劇本讀起來不自然，或有新情境想看，都歡迎寫下來。
-            </p>
-          </div>
+          <h1
+            id={titleId}
+            className="font-kai text-2xl tracking-wider text-ink"
+          >
+            意見回饋
+          </h1>
           <button
             type="button"
             onClick={() => dialogRef.current?.close()}
@@ -172,56 +212,67 @@ export default function FeedbackDialog({
 
         {status === 'sent' ? (
           <div className="py-10 text-start">
-            <p className="font-kai text-xl text-ink">已收到你的話。</p>
-            <p className="mt-2 text-sm text-muted">
-              感謝你願意花時間替《動搖》寫下批註。
+            <p className="font-kai text-xl text-ink">
+              已收到，謝謝你的意見。
             </p>
+            {ITCH_DISCUSS_URL && (
+              <p className="mt-4 text-xs text-muted">
+                <a
+                  href={ITCH_DISCUSS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
+                >
+                  或前往 itch.io 公開討論 →
+                </a>
+              </p>
+            )}
             <button
               type="button"
               onClick={() => dialogRef.current?.close()}
               className="ink-button mt-8"
             >
-              返回
+              關閉
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="mt-6 space-y-6">
+          <form onSubmit={handleSubmit} className="mt-6 space-y-5">
+            <div>
+              <label
+                htmlFor={subjectId}
+                className="block text-sm text-muted"
+              >
+                主旨（選填）
+              </label>
+              <input
+                id={subjectId}
+                name="subject"
+                type="text"
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="問題回報／想法建議"
+                maxLength={200}
+                className="mt-1 w-full border-0 border-b border-rule bg-transparent px-2 py-2 text-base text-ink placeholder:text-muted focus:border-ink focus:outline-none"
+              />
+            </div>
+
             <div>
               <label
                 htmlFor={messageId}
                 className="block text-sm text-muted"
               >
-                想說的話
+                內容
               </label>
               <textarea
                 id={messageId}
                 name="message"
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
-                placeholder="例如：第三幕的轉折很有感，或者某句回應不太像該角色的口氣……"
+                placeholder="寫下你遇到的問題或遊玩感受"
                 maxLength={2000}
                 required
                 autoFocus
-                className="underline-composer mt-1"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor={contactId}
-                className="block text-sm text-muted"
-              >
-                聯絡方式（選填）
-              </label>
-              <input
-                id={contactId}
-                name="contact"
-                type="text"
-                value={contact}
-                onChange={(e) => setContact(e.target.value)}
-                placeholder="如需回覆，可留下聯絡方式"
-                maxLength={200}
-                className="mt-1 w-full border-0 border-b border-rule bg-transparent py-2 text-base text-ink placeholder:text-muted focus:border-ink focus:outline-none"
+                className="underline-composer mt-1 px-2 py-2"
               />
             </div>
 
@@ -246,19 +297,24 @@ export default function FeedbackDialog({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-              <button
-                type="button"
-                onClick={() => dialogRef.current?.close()}
-                className="text-sm text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
-              >
-                暫不填寫
-              </button>
+              {ITCH_DISCUSS_URL ? (
+                <a
+                  href={ITCH_DISCUSS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
+                >
+                  或前往 itch.io 公開討論 →
+                </a>
+              ) : (
+                <span />
+              )}
               <button
                 type="submit"
                 disabled={submitting}
                 className="ink-button"
               >
-                {submitting ? '送出中……' : '送出回饋'}
+                {submitting ? '送出中……' : '送出'}
               </button>
             </div>
           </form>

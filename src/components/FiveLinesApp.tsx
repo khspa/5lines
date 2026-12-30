@@ -24,7 +24,7 @@ import type {
   TurnResponse,
 } from '@/lib/types';
 import { soundEngine, type SoundScene } from '@/lib/soundEngine';
-import FeedbackDialog from './FeedbackDialog';
+import FeedbackDialog, { FeedbackIconButton } from './FeedbackDialog';
 import InkBackgroundCanvas, { type InkScene } from './InkBackgroundCanvas';
 
 const TOTAL_TURNS = 5;
@@ -471,6 +471,13 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     </button>
   );
 
+  const RightControls = (
+    <div className="flex shrink-0 items-center gap-3">
+      {SoundToggleButton}
+      <FeedbackIconButton onClick={() => setFeedbackOpen(true)} />
+    </div>
+  );
+
   return (
     <div className="relative min-h-[100dvh] bg-paper text-ink">
       <InkBackgroundCanvas scene={currentInkScene} />
@@ -478,7 +485,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       <div className="relative z-10 min-h-[100dvh]">
         {view === 'lobby' && (
           <main className="mx-auto flex min-h-[100dvh] max-w-6xl flex-col justify-between px-6 py-10 sm:px-10 md:px-14 lg:py-14">
-            <div className="mb-8 flex justify-end">{SoundToggleButton}</div>
+            <div className="mb-8 flex justify-end">{RightControls}</div>
 
             <div className="grid flex-1 items-start gap-12 lg:grid-cols-12 lg:gap-16">
               {/* Left 5 columns: Title and thin-line vertical story menu */}
@@ -633,7 +640,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                   {activeStory.title}
                 </div>
 
-                {SoundToggleButton}
+                {RightControls}
               </div>
             </header>
 
@@ -886,7 +893,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                 <span>回大廳</span>
               </button>
               <span className="font-kai text-muted">{activeStory.title}</span>
-              {SoundToggleButton}
+              {RightControls}
             </div>
 
             <header className="mt-10 space-y-3">
