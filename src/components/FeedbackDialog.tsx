@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
-const FORMSPREE_ENDPOINT = 'https://formspree.io/f/spakong@gmail.com';
+const FORMSPREE_ENDPOINT = 'https://formspree.io/f/xyejoraj';
 const ITCH_DISCUSS_URL = 'https://hk-gg.itch.io/';
 const PROJECT_ID = 'sway';
 

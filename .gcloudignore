@@ -20,3 +20,4 @@ env.*.yaml
 *.bak
 *.log
 .DS_Store
+sway-redirect/

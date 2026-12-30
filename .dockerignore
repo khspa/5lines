@@ -11,3 +11,4 @@ env.gcp.yaml
 *.bak
 *.log
 .DS_Store
+sway-redirect
