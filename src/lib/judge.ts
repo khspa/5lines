@@ -2,6 +2,7 @@ import {
   GoogleGenAI,
   HarmBlockThreshold,
   HarmCategory,
+  ThinkingLevel,
   Type,
 } from '@google/genai';
 import type {
@@ -15,7 +16,7 @@ import type {
 export const TOTAL_TURNS = 5;
 
 const INIT_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
-const INIT_TIMEOUT_MS = 2_500;
+const INIT_TIMEOUT_MS = 4_000;
 
 const MODEL_POOL = [
   process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
@@ -222,7 +223,7 @@ export async function runDynamicSessionInit(params: {
           maxOutputTokens: 280,
           responseMimeType: 'application/json',
           responseSchema: SESSION_INIT_SCHEMA,
-          thinkingConfig: { thinkingBudget: 0 },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           safetySettings: [
             {
               category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
@@ -237,6 +238,9 @@ export async function runDynamicSessionInit(params: {
 
     const parsed = parseJsonObject(resp.text ?? '');
     if (!parsed) {
+      console.warn(
+        `[/api/session/init] Invalid JSON from ${INIT_MODEL} len=${(resp.text ?? '').length}: ${(resp.text ?? '').slice(0, 160)}`
+      );
       return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
     }
 
@@ -253,6 +257,9 @@ export async function runDynamicSessionInit(params: {
       typeof parsed.opening_line === 'string' ? parsed.opening_line.trim() : '';
 
     if (ammo.length !== 3 || !hiddenAgenda || !trapClause || !openingLine) {
+      console.warn(
+        `[/api/session/init] Incomplete fields from ${INIT_MODEL}: ammo=${ammo.length} hidden=${Boolean(hiddenAgenda)} trap=${Boolean(trapClause)} open=${Boolean(openingLine)}`
+      );
       return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
     }
 
@@ -497,6 +504,10 @@ export async function runDualRoleJudge(params: {
     const budgetLeft = deadline - Date.now();
     if (budgetLeft < 1_000) break;
 
+    const preferredLevel = /3\.8-flash/i.test(model)
+      ? ThinkingLevel.LOW
+      : ThinkingLevel.MINIMAL;
+
     const configVariants = [
       {
         systemInstruction,
@@ -504,7 +515,7 @@ export async function runDualRoleJudge(params: {
         maxOutputTokens: 260,
         responseMimeType: 'application/json',
         responseSchema: TURN_RESPONSE_SCHEMA,
-        thinkingConfig: { thinkingBudget: 0 },
+        thinkingConfig: { thinkingLevel: preferredLevel },
         safetySettings: [
           {
             category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
