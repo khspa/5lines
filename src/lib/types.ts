@@ -8,6 +8,19 @@ export interface StoryEndingCopy {
   epilogue: string;
 }
 
+export interface SessionData {
+  player_ammo: [string, string, string];
+  hidden_agenda: string;
+  trap_clause: string;
+  opening_line: string;
+  seed_angle?: string;
+}
+
+export interface SessionInitResponse extends SessionData {
+  storyId: StoryId;
+  fallback: boolean;
+}
+
 export interface StoryDefinition {
   id: StoryId;
   order: string;
@@ -16,6 +29,8 @@ export interface StoryDefinition {
   opponent_name: string;
   goal: string;
   redline: string;
+  loading_text: string;
+  seed_angles: string[];
   player_ammo: [string, string, string];
   hidden_agenda: string;
   trap_clause: string;
@@ -25,7 +40,7 @@ export interface StoryDefinition {
   endings: Record<EndingKind, StoryEndingCopy>;
 }
 
-/** Public subset sent to the lobby/client before the story finishes. */
+/** Public subset sent to the lobby/client. */
 export interface PublicStoryDefinition {
   id: StoryId;
   order: string;
@@ -34,6 +49,7 @@ export interface PublicStoryDefinition {
   opponent_name: string;
   goal: string;
   redline: string;
+  loading_text: string;
   player_ammo: [string, string, string];
   opening_stage: string;
   opening_line: string;
@@ -53,6 +69,7 @@ export interface TurnRequest {
   ruleBrokenCount: number;
   history: HistoryEntry[];
   userMessage: string;
+  session?: Partial<SessionData>;
 }
 
 export interface TurnEvaluation {

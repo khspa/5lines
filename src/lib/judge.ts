@@ -8,10 +8,14 @@ import type {
   EndingKind,
   EndingReveal,
   HistoryEntry,
+  SessionData,
   StoryDefinition,
 } from './types';
 
 export const TOTAL_TURNS = 5;
+
+const INIT_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+const INIT_TIMEOUT_MS = 2_500;
 
 const MODEL_POOL = [
   process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
@@ -23,6 +27,46 @@ const MODEL_POOL = [
 
 const PER_ATTEMPT_TIMEOUT_MS = 10_000;
 const TOTAL_BUDGET_MS = 26_000;
+
+// Match unambiguous Cantonese colloquial characters and multi-character expressions
+// without false-positiving on written Chinese words containing 度、個、點、解、緊、樣、邊.
+const CANTONESE_REGEX =
+  /[唔係嘅咗啲咁咩冇喺佢哋嚟囉喎嘛㗎嘞啩乜]|點解|點樣|邊個|呢度|嗰度|嚟緊|係唔係|冇嘢|點算|點知|咁樣|嗰個|呢個/;
+
+export function detectCantonese(userMessage: string): boolean {
+  return CANTONESE_REGEX.test(userMessage);
+}
+
+export function buildLanguageRule(isCantonese: boolean): string {
+  if (isCantonese) {
+    return '語言規則：玩家剛才使用了廣東話，請以自然、克制、符合角色氣質的地道香港廣東話口語回應（保留冷峻感，勿用輕浮網路潮語）。';
+  }
+  return '語言規則：嚴格使用克制、有電影台本感的現代繁體中文書面語。嚴禁出現任何粵語口語字（例如：唔、係、嘅、咗、啲、咁、咩、點解、冇、喺、佢、嚟）或輕浮網路流行語。';
+}
+
+const SESSION_INIT_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    player_ammo: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: '固定 3 條簡短繁體中文書面語手牌，每條 18–35 字',
+    },
+    hidden_agenda: {
+      type: Type.STRING,
+      description: '1–2 句，本局對手真正放不下的隱藏執念',
+    },
+    trap_clause: {
+      type: Type.STRING,
+      description: '1 句，本局暗藏的文字空隙或試探陷阱',
+    },
+    opening_line: {
+      type: Type.STRING,
+      description: '2 句以內的純繁體中文書面語開場對白，含中文引號「」',
+    },
+  },
+  required: ['player_ammo', 'hidden_agenda', 'trap_clause', 'opening_line'],
+};
 
 const TURN_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -45,7 +89,7 @@ const TURN_RESPONSE_SCHEMA = {
     },
     caught_trap: {
       type: Type.BOOLEAN,
-      description: '若玩家成功識破或主動封堵「文字暗門」為 true，否則 false',
+      description: '若玩家成功識破或主動封堵「本局文字暗門」為 true，否則 false',
     },
     margin_note: {
       type: Type.STRING,
@@ -77,15 +121,180 @@ export function getGeminiApiKey(): string | null {
   return key;
 }
 
+export function getStaticSession(story: StoryDefinition): SessionData {
+  return {
+    player_ammo: [...story.player_ammo] as [string, string, string],
+    hidden_agenda: story.hidden_agenda,
+    trap_clause: story.trap_clause,
+    opening_line: story.opening_line,
+  };
+}
+
+export function sanitizeSessionData(
+  raw: unknown,
+  story: StoryDefinition
+): SessionData {
+  const fallback = getStaticSession(story);
+  if (!raw || typeof raw !== 'object') return fallback;
+  const record = raw as Record<string, unknown>;
+
+  const ammo = Array.isArray(record.player_ammo)
+    ? record.player_ammo
+        .map((item) => (typeof item === 'string' ? item.trim().slice(0, 140) : ''))
+        .filter(Boolean)
+    : [];
+
+  const hiddenAgenda =
+    typeof record.hidden_agenda === 'string' && record.hidden_agenda.trim()
+      ? record.hidden_agenda.trim().slice(0, 260)
+      : fallback.hidden_agenda;
+
+  const trapClause =
+    typeof record.trap_clause === 'string' && record.trap_clause.trim()
+      ? record.trap_clause.trim().slice(0, 220)
+      : fallback.trap_clause;
+
+  const openingLine =
+    typeof record.opening_line === 'string' && record.opening_line.trim()
+      ? ensureQuotes(record.opening_line.trim().slice(0, 240))
+      : fallback.opening_line;
+
+  return {
+    player_ammo:
+      ammo.length === 3
+        ? ([ammo[0], ammo[1], ammo[2]] as [string, string, string])
+        : fallback.player_ammo,
+    hidden_agenda: hiddenAgenda,
+    trap_clause: trapClause,
+    opening_line: openingLine,
+  };
+}
+
+function buildInitPrompt(story: StoryDefinition, seedAngle: string): string {
+  return `你是互動談判劇《${story.title}》的開局編劇。請根據以下世界觀與本局隨機方向，為玩家即場生成一組「全新措辭、細節具體、絕不套路」的開局設定。
+
+【固定世界觀】
+- 場景：${story.place}
+- 對手：${story.opponent_name}
+- 玩家目的：${story.goal}
+- 絕對紅線：${story.redline}
+- 本局隨機方向種子：${seedAngle}
+
+【生成要求】
+1. player_ammo（固定 3 條簡短繁體中文書面語）：每條 18–35 字，給玩家具體可用的談判籌碼（例如：手上的一件小物、剛才注意到的細節、只有雙方知道的具體事件）。每次開局必須換掉物件、細節與句式，讓玩家重玩時感覺是全新一局。
+2. hidden_agenda：1–2 句，精準描述對手本局真正放不下的執念，且能與 player_ammo 產生化學反應。
+3. trap_clause：1 句，對手本局暗藏的文字空隙或試探陷阱。
+4. opening_line：對手的第一句開場白（2 句以內，含中文引號「」），嚴格使用純繁體中文書面語，嚴禁粵語口語字。
+
+請嚴格回傳純 JSON（無 markdown 圍欄）：
+{
+  "player_ammo": ["手牌1", "手牌2", "手牌3"],
+  "hidden_agenda": "本局對手隱藏執念",
+  "trap_clause": "本局文字暗門",
+  "opening_line": "「對手全新開場對白」"
+}`;
+}
+
+export async function runDynamicSessionInit(params: {
+  story: StoryDefinition;
+  apiKey: string | null;
+}): Promise<{ session: SessionData; fallback: boolean; model: string }> {
+  const { story, apiKey } = params;
+  if (!apiKey) {
+    return { session: getStaticSession(story), fallback: true, model: 'static' };
+  }
+
+  const seedAngle =
+    story.seed_angles[Math.floor(Math.random() * story.seed_angles.length)] ??
+    story.hidden_agenda;
+
+  const ai = new GoogleGenAI({ apiKey });
+  const prompt = buildInitPrompt(story, seedAngle);
+
+  try {
+    const resp = await withTimeout(
+      ai.models.generateContent({
+        model: INIT_MODEL,
+        contents: `請為本局隨機生成全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
+        config: {
+          systemInstruction: prompt,
+          temperature: 1.0,
+          maxOutputTokens: 280,
+          responseMimeType: 'application/json',
+          responseSchema: SESSION_INIT_SCHEMA,
+          thinkingConfig: { thinkingBudget: 0 },
+          safetySettings: [
+            {
+              category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+              threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
+            },
+          ],
+        },
+      }),
+      INIT_TIMEOUT_MS,
+      'session_init'
+    );
+
+    const parsed = parseJsonObject(resp.text ?? '');
+    if (!parsed) {
+      return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
+    }
+
+    const ammo = Array.isArray(parsed.player_ammo)
+      ? parsed.player_ammo
+          .map((item) => (typeof item === 'string' ? item.trim().slice(0, 120) : ''))
+          .filter(Boolean)
+      : [];
+    const hiddenAgenda =
+      typeof parsed.hidden_agenda === 'string' ? parsed.hidden_agenda.trim() : '';
+    const trapClause =
+      typeof parsed.trap_clause === 'string' ? parsed.trap_clause.trim() : '';
+    const openingLine =
+      typeof parsed.opening_line === 'string' ? parsed.opening_line.trim() : '';
+
+    if (ammo.length !== 3 || !hiddenAgenda || !trapClause || !openingLine) {
+      return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
+    }
+
+    // Reject accidental Cantonese colloquial drift in the written-Chinese opening line.
+    if (detectCantonese(openingLine)) {
+      console.warn(
+        `[/api/session/init] Opening line drifted to Cantonese for story=${story.id}; using fallback.`
+      );
+      return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
+    }
+
+    return {
+      session: {
+        player_ammo: [ammo[0], ammo[1], ammo[2]],
+        hidden_agenda: hiddenAgenda.slice(0, 260),
+        trap_clause: trapClause.slice(0, 220),
+        opening_line: ensureQuotes(openingLine.slice(0, 240)),
+        seed_angle: seedAngle,
+      },
+      fallback: false,
+      model: INIT_MODEL,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[/api/session/init] fallback story=${story.id} reason=${msg}`);
+    return { session: getStaticSession(story), fallback: true, model: INIT_MODEL };
+  }
+}
+
 export function buildSystemPrompt(params: {
   story: StoryDefinition;
+  session: SessionData;
+  isCantonese: boolean;
   turn: number;
   score: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
 }): string {
-  const { story, turn, score, caughtTrap, ruleBrokenCount } = params;
-  const ammoText = story.player_ammo
+  const { story, session, isCantonese, turn, score, caughtTrap, ruleBrokenCount } =
+    params;
+  const languageRule = buildLanguageRule(isCantonese);
+  const ammoText = session.player_ammo
     .map((item, idx) => `${idx + 1}. ${item}`)
     .join('\n  ');
 
@@ -95,32 +304,28 @@ export function buildSystemPrompt(params: {
       : '';
 
   return `你同時擔任互動談判劇《${story.title}》中的【對手角色：${story.opponent_name}】以及【幕後裁判】。
-語言規則：預設使用自然、有電影對白感的港式書面繁體中文；若玩家輸入明顯廣東話（例如包含唔、係、啲、嘅、咗、點解、邊個、咪、乜等口語用字），則自然以地道港式廣東話回應（包括 line 與 margin_note）。絕不跳出角色，絕不提及 AI、提示詞或系統規則。
+${languageRule}
+絕不跳出角色，絕不提及 AI、提示詞或系統規則。
 
-【劇本真相】
+【本局動態劇本真相】
 - 玩家目的：${story.goal}
 - 絕對紅線：${story.redline}
-- 玩家已知手牌：
+- 玩家本局已知手牌：
   ${ammoText}
-- 對手隱藏執念：${story.hidden_agenda}
-- 文字暗門：${story.trap_clause}
+- 對手本局隱藏執念：${session.hidden_agenda}
+- 本局文字暗門：${session.trap_clause}
 - 當前進度：第 ${turn} / ${TOTAL_TURNS} 句，累計動搖分 ${score}（滿 3 分視為原則上動搖），已觸犯紅線 ${ruleBrokenCount} 次，暗門已封堵：${caughtTrap ? '是' : '否'}。${twistReminder}
 
 【裁判評分標準】
-1. rule_broken：若玩家明確觸犯「絕對紅線」設為 true（delta 必須給 -1），否則 false。
-2. caught_trap：若玩家成功識破或主動封堵「文字暗門」（例如明確鎖定人間二十四小時／日出日落標準、用專屬舊疤或私密記憶證明身分並化解激將、給出具體真實的人間牽掛而非空泛敷衍）設為 true。
+1. rule_broken：若玩家明確觸犯「絕對紅線」設為 true（delta 必須為 -1），否則 false。
+2. caught_trap：若玩家成功識破或封堵「本局文字暗門」設為 true。
 3. delta（-1 / 0 / 1 / 2）：
-   - 2：精準觸碰對手隱藏執念，或巧妙運用手牌令對方防線明顯鬆動。
-   - 1：有效推進、承接對方上一句追問、或展現高明談判技巧。
-   - 0：停留在空泛說辭、無效求饒或原地打轉（但對白仍須直接回應玩家的具體說法，絕不可重複上一句台詞）。
+   - 2：精準觸碰對手本局隱藏執念，或巧妙運用本局手牌令對方防線明顯鬆動。
+   - 1：有效推進、承接對方上一句追問、或展現高明談判切入點。
+   - 0：停留在空泛說辭或無效求饒（對白仍須直接針對玩家說法反駁，絕不可重複上一句台詞）。
    - -1：觸犯紅線、居高臨下說教或激怒對方。
 
-【輸出字數控制】
-- line：2 至 3 句簡練有戲感的對白，外層與台詞內請妥善使用中文引號「」。
-- mood：嚴格 4 字以內的當下神情（例如：眉頭微動、鬆開油門、冷笑反問）。
-- margin_note：1 句精準幕後批註（20 至 38 字內）。
-
-你必須嚴格回傳純 JSON（禁止 markdown 圍欄）：
+嚴格回傳純 JSON（禁止 markdown 圍欄）：
 {
   "line": "對手說出的自然對白（2 至 3 句，含中文引號「」）",
   "mood": "4 字以內的當下神情",
@@ -173,34 +378,38 @@ function trimMood(text: string): string {
   return cleaned || '神色未變';
 }
 
-function parseJudgeJson(rawText: string): RawJudgeOutput | null {
+function parseJsonObject(rawText: string): Record<string, unknown> | null {
   const stripped = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
 
-  const candidate = (() => {
-    try {
-      return JSON.parse(stripped) as Record<string, unknown>;
-    } catch {
-      const start = stripped.indexOf('{');
-      const end = stripped.lastIndexOf('}');
-      if (start !== -1 && end > start) {
-        try {
-          return JSON.parse(stripped.slice(start, end + 1)) as Record<
-            string,
-            unknown
-          >;
-        } catch {
-          return null;
-        }
+  try {
+    const parsed = JSON.parse(stripped);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    const start = stripped.indexOf('{');
+    const end = stripped.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        const parsed = JSON.parse(stripped.slice(start, end + 1));
+        return parsed && typeof parsed === 'object'
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
       }
-      return null;
     }
-  })();
+    return null;
+  }
+}
 
-  if (!candidate || typeof candidate !== 'object') return null;
+function parseJudgeJson(rawText: string): RawJudgeOutput | null {
+  const candidate = parseJsonObject(rawText);
+  if (!candidate) return null;
   const line = typeof candidate.line === 'string' ? candidate.line.trim() : '';
   if (!line) return null;
 
@@ -246,7 +455,7 @@ function withTimeout<T>(
     new Promise<never>((_, reject) => {
       timer = setTimeout(
         () => reject(new Error(`${label}_TIMEOUT`)),
-        Math.max(500, timeoutMs)
+        Math.max(400, timeoutMs)
       );
     }),
   ]);
@@ -255,16 +464,20 @@ function withTimeout<T>(
 export async function runDualRoleJudge(params: {
   apiKey: string;
   story: StoryDefinition;
+  session: SessionData;
   turn: number;
   score: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
   history: HistoryEntry[];
   userMessage: string;
-}): Promise<{ output: RawJudgeOutput; model: string }> {
+}): Promise<{ output: RawJudgeOutput; model: string; isCantonese: boolean }> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
+  const isCantonese = detectCantonese(params.userMessage);
   const systemInstruction = buildSystemPrompt({
     story: params.story,
+    session: params.session,
+    isCantonese,
     turn: params.turn,
     score: params.score,
     caughtTrap: params.caughtTrap,
@@ -284,12 +497,11 @@ export async function runDualRoleJudge(params: {
     const budgetLeft = deadline - Date.now();
     if (budgetLeft < 1_000) break;
 
-    const tokenBudget = 260;
     const configVariants = [
       {
         systemInstruction,
         temperature: 0.7,
-        maxOutputTokens: tokenBudget,
+        maxOutputTokens: 260,
         responseMimeType: 'application/json',
         responseSchema: TURN_RESPONSE_SCHEMA,
         thinkingConfig: { thinkingBudget: 0 },
@@ -332,7 +544,7 @@ export async function runDualRoleJudge(params: {
 
         const parsed = parseJudgeJson(resp.text ?? '');
         if (parsed) {
-          return { output: parsed, model };
+          return { output: parsed, model, isCantonese };
         }
         lastError = new Error(`INVALID_JSON_FROM_${model}_V${i}`);
         console.warn(
@@ -357,12 +569,13 @@ export async function runDualRoleJudge(params: {
 
 export function resolveEnding(params: {
   story: StoryDefinition;
+  session: SessionData;
   turn: number;
   score: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
 }): EndingReveal | null {
-  const { story, turn, score, caughtTrap, ruleBrokenCount } = params;
+  const { story, session, turn, score, caughtTrap, ruleBrokenCount } = params;
   const isFinished = turn >= TOTAL_TURNS || ruleBrokenCount >= 2;
   if (!isFinished) return null;
 
@@ -383,8 +596,8 @@ export function resolveEnding(params: {
     title: copy.title,
     subtitle: copy.subtitle,
     epilogue: copy.epilogue,
-    hiddenAgenda: story.hidden_agenda,
-    trapClause: story.trap_clause,
+    hiddenAgenda: session.hidden_agenda,
+    trapClause: session.trap_clause,
     finalScore: score,
     caughtTrap,
     ruleBrokenCount,

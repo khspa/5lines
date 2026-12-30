@@ -3,6 +3,7 @@ import {
   getGeminiApiKey,
   resolveEnding,
   runDualRoleJudge,
+  sanitizeSessionData,
   TOTAL_TURNS,
 } from '@/lib/judge';
 import { isStoryId, STORY_MAP } from '@/lib/stories';
@@ -90,12 +91,14 @@ export async function POST(req: NextRequest) {
   }
 
   const story = STORY_MAP[storyId];
+  const session = sanitizeSessionData(body.session, story);
 
   try {
     const startedAt = Date.now();
-    const { output, model } = await runDualRoleJudge({
+    const { output, model, isCantonese } = await runDualRoleJudge({
       apiKey,
       story,
+      session,
       turn,
       score,
       caughtTrap,
@@ -109,6 +112,7 @@ export async function POST(req: NextRequest) {
     const nextRuleBrokenCount = ruleBrokenCount + (output.rule_broken ? 1 : 0);
     const ending = resolveEnding({
       story,
+      session,
       turn,
       score: nextScore,
       caughtTrap: nextCaughtTrap,
@@ -116,7 +120,7 @@ export async function POST(req: NextRequest) {
     });
 
     console.info(
-      `[/api/turn] story=${storyId} turn=${turn} model=${model} delta=${output.delta} broken=${output.rule_broken} trap=${output.caught_trap} ms=${Date.now() - startedAt}`
+      `[/api/turn] story=${storyId} turn=${turn} model=${model} yue=${isCantonese} delta=${output.delta} broken=${output.rule_broken} trap=${output.caught_trap} ms=${Date.now() - startedAt}`
     );
 
     const payload: TurnResponse = {

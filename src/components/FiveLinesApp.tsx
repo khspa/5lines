@@ -6,6 +6,8 @@ import type {
   EndingReveal,
   HistoryEntry,
   PublicStoryDefinition,
+  SessionData,
+  SessionInitResponse,
   StoryId,
   TranscriptEntry,
   TurnEvaluation,
@@ -16,7 +18,7 @@ import FeedbackDialog from './FeedbackDialog';
 const TOTAL_TURNS = 5;
 const CHINESE_NUMERALS = ['零', '一', '二', '三', '四', '五'] as const;
 
-type ViewMode = 'lobby' | 'dialogue' | 'ending';
+type ViewMode = 'lobby' | 'initializing' | 'dialogue' | 'ending';
 
 function formatRemainingText(completedTurns: number, isFinished: boolean): string {
   if (isFinished) return '對話已止';
@@ -40,6 +42,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const composerFormRef = useRef<HTMLFormElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const initRequestRef = useRef(0);
 
   const [view, setView] = useState<ViewMode>('lobby');
   const [selectedId, setSelectedId] = useState<StoryId>(stories[0].id);
@@ -47,6 +50,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
 
   // Active session state
   const [activeStory, setActiveStory] = useState<PublicStoryDefinition>(stories[0]);
+  const [sessionData, setSessionData] = useState<SessionData | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [evaluations, setEvaluations] = useState<TurnEvaluation[]>([]);
@@ -66,6 +70,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     stories.find((story) => story.id === selectedId) ?? stories[0];
 
   const isFinished = ending !== null;
+  const activeAmmo = sessionData?.player_ammo ?? activeStory.player_ammo;
 
   useEffect(() => {
     if (view === 'dialogue' && transcript.length > 2) {
@@ -76,19 +81,15 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     }
   }, [transcript.length, submitting, isFinished, view]);
 
-  function startStory(story: PublicStoryDefinition) {
+  async function startStory(story: PublicStoryDefinition) {
+    const requestId = initRequestRef.current + 1;
+    initRequestRef.current = requestId;
+
     setActiveStory(story);
     setSelectedId(story.id);
-    setTranscript([
-      { id: `${story.id}-stage-open`, kind: 'stage', text: story.opening_stage },
-      {
-        id: `${story.id}-line-open`,
-        kind: 'opponent',
-        speaker: story.opponent_name,
-        text: story.opening_line,
-      },
-    ]);
-    setHistory([{ role: 'model', text: story.opening_line }]);
+    setSessionData(null);
+    setTranscript([]);
+    setHistory([]);
     setEvaluations([]);
     setCompletedTurns(0);
     setScore(0);
@@ -99,14 +100,64 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     setDraft('');
     setErrorText('');
     setShowAmmo(true);
-    setView('dialogue');
+    setView('initializing');
     window.scrollTo({ top: 0, behavior: 'auto' });
+
+    let nextSession: SessionData = {
+      player_ammo: story.player_ammo,
+      hidden_agenda: '',
+      trap_clause: '',
+      opening_line: story.opening_line,
+    };
+
+    try {
+      const res = await fetch('/api/session/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storyId: story.id }),
+      });
+
+      if (res.ok) {
+        const data = (await res.json()) as SessionInitResponse;
+        if (
+          Array.isArray(data.player_ammo) &&
+          data.player_ammo.length === 3 &&
+          data.opening_line
+        ) {
+          nextSession = {
+            player_ammo: data.player_ammo,
+            hidden_agenda: data.hidden_agenda || '',
+            trap_clause: data.trap_clause || '',
+            opening_line: data.opening_line,
+            seed_angle: data.seed_angle,
+          };
+        }
+      }
+    } catch {
+      // Network failure falls back gracefully to static story opening.
+    }
+
+    if (initRequestRef.current !== requestId) return;
+
+    setSessionData(nextSession);
+    setTranscript([
+      { id: `${story.id}-stage-open`, kind: 'stage', text: story.opening_stage },
+      {
+        id: `${story.id}-line-open`,
+        kind: 'opponent',
+        speaker: story.opponent_name,
+        text: nextSession.opening_line,
+      },
+    ]);
+    setHistory([{ role: 'model', text: nextSession.opening_line }]);
+    setView('dialogue');
     setTimeout(() => {
       textareaRef.current?.focus();
     }, 60);
   }
 
   function backToLobby() {
+    initRequestRef.current += 1;
     setView('lobby');
     setErrorText('');
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -151,6 +202,14 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           ruleBrokenCount,
           history,
           userMessage,
+          session: sessionData
+            ? {
+                player_ammo: sessionData.player_ammo,
+                hidden_agenda: sessionData.hidden_agenda,
+                trap_clause: sessionData.trap_clause,
+                opening_line: sessionData.opening_line,
+              }
+            : undefined,
         }),
       });
 
@@ -255,7 +314,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                 <h1 className="font-kai text-5xl tracking-[0.14em] text-ink sm:text-6xl">
                   五句話
                 </h1>
-                <p className="mt-5 max-w-[30ch] text-base leading-relaxed text-muted">
+                <p className="mt-5 max-w-[24em] text-base leading-relaxed text-muted">
                   沒有預設選項，只有五次開口的機會。靠說服、交易或洞察改變對手的決定，同時避開禁忌與字面暗門。
                 </p>
               </div>
@@ -345,14 +404,14 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                   開始這一段對話
                 </button>
                 <span className="text-xs tracking-widest text-muted">
-                  限五句話・入場後附三條線索手牌
+                  每局重新開局・入場附三條線索手牌
                 </span>
               </div>
             </article>
           </div>
 
           <footer className="mt-14 flex items-center justify-between border-t border-rule pt-6 text-xs text-muted">
-            <span>預設港式書面語；輸入廣東話時對方會自動以廣東話接招。</span>
+            <span>預設繁體中文書面語；輸入廣東話時對方會自動轉為口語回應。</span>
             <button
               type="button"
               onClick={() => setFeedbackOpen(true)}
@@ -366,6 +425,14 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
               <span>意見回饋</span>
             </button>
           </footer>
+        </main>
+      )}
+
+      {view === 'initializing' && (
+        <main className="mx-auto flex min-h-[100dvh] max-w-[44rem] flex-col items-center justify-center px-6 text-center">
+          <p className="font-kai text-xl tracking-[0.14em] text-ink">
+            {activeStory.loading_text}
+          </p>
         </main>
       )}
 
@@ -531,7 +598,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                     </button>
                     {showAmmo && (
                       <ul className="mt-3 space-y-2 text-sm leading-relaxed text-muted">
-                        {activeStory.player_ammo.map((item, idx) => (
+                        {activeAmmo.map((item, idx) => (
                           <li key={idx} className="flex gap-2.5">
                             <span className="font-kai shrink-0 text-ink/70">
                               {CHINESE_NUMERALS[idx + 1] ?? idx + 1}、
