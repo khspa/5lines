@@ -16,7 +16,7 @@ import type {
 export const TOTAL_TURNS = 5;
 
 const INIT_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
-const INIT_TIMEOUT_MS = 4_000;
+const INIT_TIMEOUT_MS = 6_000;
 
 const MODEL_POOL = [
   process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
@@ -182,10 +182,10 @@ function buildInitPrompt(story: StoryDefinition, seedAngle: string): string {
 - 本局隨機方向種子：${seedAngle}
 
 【生成要求】
-1. player_ammo（固定 3 條簡短繁體中文書面語）：每條 18–35 字，給玩家具體可用的談判籌碼（例如：手上的一件小物、剛才注意到的細節、只有雙方知道的具體事件）。每次開局必須換掉物件、細節與句式，讓玩家重玩時感覺是全新一局。
-2. hidden_agenda：1–2 句，精準描述對手本局真正放不下的執念，且能與 player_ammo 產生化學反應。
-3. trap_clause：1 句，對手本局暗藏的文字空隙或試探陷阱。
-4. opening_line：對手的第一句開場白（2 句以內，含中文引號「」），嚴格使用純繁體中文書面語，嚴禁粵語口語字。
+1. player_ammo（固定 3 條簡潔繁體中文書面語）：每條 16–28 字，給玩家具體可用的談判籌碼（例如：手上小物、剛注意到的細節、只有雙方知道的具體事件）。每次開局必須換掉物件、細節與句式。
+2. hidden_agenda：1 句精準短句（35 字內），點出對手本局真正放不下的執念，且能與 player_ammo 產生化學反應。
+3. trap_clause：1 句簡短條件（35 字內），對手本局暗藏的文字空隙或試探陷阱。
+4. opening_line：對手的第一句開場白（1–2 句短對白，含中文引號「」），嚴格使用純繁體中文書面語，嚴禁粵語口語字。
 
 請嚴格回傳純 JSON（無 markdown 圍欄）：
 {
@@ -219,7 +219,7 @@ export async function runDynamicSessionInit(params: {
         contents: `請為本局隨機生成全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
         config: {
           systemInstruction: prompt,
-          temperature: 1.0,
+          temperature: 0.9,
           maxOutputTokens: 280,
           responseMimeType: 'application/json',
           responseSchema: SESSION_INIT_SCHEMA,
