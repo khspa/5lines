@@ -16,12 +16,13 @@ import type {
 export const TOTAL_TURNS = 5;
 
 const INIT_MODEL_POOL = [
+  'gemini-3.1-flash-lite',
   process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
   'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
 ].filter((model, index, arr) => Boolean(model) && arr.indexOf(model) === index);
 
-const INIT_TIMEOUT_MS = 4_500;
+const INIT_PER_MODEL_TIMEOUT_MS = 3_500;
+const INIT_TIMEOUT_MS = 7_500;
 
 const MODEL_POOL = [
   process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
@@ -31,8 +32,8 @@ const MODEL_POOL = [
   'gemini-3.8-flash',
 ].filter((model, index, arr) => Boolean(model) && arr.indexOf(model) === index);
 
-const PER_ATTEMPT_TIMEOUT_MS = 10_000;
-const TOTAL_BUDGET_MS = 26_000;
+const PER_ATTEMPT_TIMEOUT_MS = 6_500;
+const TOTAL_BUDGET_MS = 24_000;
 
 // Match unambiguous Cantonese colloquial characters and multi-character expressions
 // without false-positiving on written Chinese words containing 度、個、點、解、緊、樣、邊.
@@ -236,6 +237,7 @@ export async function runDynamicSessionInit(params: {
   for (const model of INIT_MODEL_POOL) {
     const remainingMs = deadline - Date.now();
     if (remainingMs < 700) break;
+    const attemptTimeoutMs = Math.min(INIT_PER_MODEL_TIMEOUT_MS, remainingMs);
 
     try {
       const resp = await withTimeout(
@@ -257,7 +259,7 @@ export async function runDynamicSessionInit(params: {
             ],
           },
         }),
-        remainingMs,
+        attemptTimeoutMs,
         `session_init(${model})`
       );
 
@@ -320,7 +322,7 @@ export async function runDynamicSessionInit(params: {
       console.warn(
         `[/api/session/init] attempt failed story=${story.id} model=${model} reason=${lastReason}`
       );
-      if (/TIMEOUT|abort/i.test(lastReason)) break;
+      // Continue trying the next model in pool even if this model timed out or returned 503.
     }
   }
 

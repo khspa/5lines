@@ -50,25 +50,57 @@ interface TunnelBand {
   speed: number;
 }
 
-const LOBBY_GLYPHS = ['言', '搖', '心', '默', '問', '諾', '渡', '燈', '詞', '止'];
+interface InkBlock {
+  side: 'left' | 'right';
+  offsetRatio: number;
+  y: number;
+  size: number;
+  speed: number;
+  phase: number;
+  filled: boolean;
+  char?: string;
+  alpha: number;
+}
+
+const LOBBY_GLYPHS = [
+  '言', '搖', '心', '默', '問', '諾', '渡', '燈',
+  '詞', '止', '川', '影', '遲', '疑', '真', '偽',
+  '聲', '隙', '潮', '留', '停', '回', '暗', '光',
+];
 
 function createLobbyGlyphs(width: number, height: number): FloatingGlyph[] {
+  const isNarrow = width < 640;
   return LOBBY_GLYPHS.map((char, index) => {
     const side: 'left' | 'right' = index % 2 === 0 ? 'left' : 'right';
     const slot = Math.floor(index / 2);
     return {
       char,
       side,
-      offsetRatio: 0.03 + ((slot * 37) % 13) / 100,
-      y: ((index + 0.5) / LOBBY_GLYPHS.length) * Math.max(height, 700),
-      speed: 10 + (index % 4) * 3.5,
-      size: width < 640 ? 44 + (index % 3) * 14 : 68 + (index % 3) * 24,
-      driftPhase: index * 1.15,
-      driftAmp: 8 + (index % 3) * 5,
-      maxAlpha: 0.085 + (index % 3) * 0.015,
-      rotation: ((index % 5) - 2) * 0.035,
+      offsetRatio: 0.025 + ((slot * 41 + index * 13) % 17) / 100,
+      y: ((slot * 0.618 + index * 0.13) % 1) * Math.max(height, 760),
+      speed: 7 + (index % 5) * 2.8,
+      size: isNarrow ? 26 + (index % 5) * 11 : 30 + (index % 6) * 14,
+      driftPhase: index * 1.43,
+      driftAmp: 6 + (index % 4) * 5,
+      maxAlpha: 0.032 + (index % 4) * 0.011,
+      rotation: ((index % 7) - 3) * 0.028,
     };
   });
+}
+
+function createLobbyBlocks(height: number): InkBlock[] {
+  const sealChars = ['言', '止', '川', '默', '疑', '問', '燈', '心'];
+  return Array.from({ length: 12 }, (_, i) => ({
+    side: i % 2 === 0 ? 'left' : 'right',
+    offsetRatio: 0.02 + ((i * 31 + 7) % 18) / 100,
+    y: ((i + 0.35) / 12) * Math.max(height, 740),
+    size: 16 + (i % 4) * 10,
+    speed: 6 + (i % 4) * 2.4,
+    phase: i * 1.12,
+    filled: i % 3 !== 0,
+    char: i % 2 === 0 ? sealChars[i % sealChars.length] : undefined,
+    alpha: i % 3 === 0 ? 0.055 : 0.028 + (i % 3) * 0.008,
+  }));
 }
 
 function createStaticLines(height: number): StaticLine[] {
@@ -104,6 +136,7 @@ export default function InkBackgroundCanvas({ scene }: InkBackgroundCanvasProps)
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     let glyphs = createLobbyGlyphs(width, height);
+    let blocks = createLobbyBlocks(height);
     let staticLines = createStaticLines(height);
     let oarRipples: OarRipple[] = [];
     let signalRings: SignalRing[] = [
@@ -132,6 +165,7 @@ export default function InkBackgroundCanvas({ scene }: InkBackgroundCanvasProps)
       canvas!.style.height = `${height}px`;
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
       glyphs = createLobbyGlyphs(width, height);
+      blocks = createLobbyBlocks(height);
       staticLines = createStaticLines(height);
       if (reducedMotion) {
         renderFrame(false);
@@ -144,40 +178,83 @@ export default function InkBackgroundCanvas({ scene }: InkBackgroundCanvasProps)
       ctx!.textBaseline = 'middle';
       const inkBase = '20, 20, 20';
 
+      // Drifting ethereal ink seal blocks (字塊) along both margins.
+      for (const b of blocks) {
+        if (animate) {
+          b.y -= b.speed * dt;
+          if (b.y < -b.size * 2) {
+            b.y = height + b.size * 1.5;
+          }
+        }
+        const progress = Math.max(0, Math.min(1, b.y / Math.max(height, 1)));
+        const verticalFade = Math.sin(progress * Math.PI);
+        const breathe = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(elapsed * 0.45 + b.phase));
+        const alpha = b.alpha * verticalFade * breathe;
+        if (alpha <= 0.003) continue;
+
+        const baseX =
+          b.side === 'left'
+            ? Math.max(18, width * b.offsetRatio)
+            : Math.min(width - 18, width * (1 - b.offsetRatio));
+        const x = baseX + Math.sin(elapsed * 0.3 + b.phase) * 7;
+
+        ctx!.save();
+        ctx!.translate(x, b.y);
+        if (b.filled) {
+          ctx!.fillStyle = `rgba(${inkBase}, ${alpha.toFixed(4)})`;
+          ctx!.fillRect(-b.size / 2, -b.size / 2, b.size, b.size);
+          if (b.char && b.size >= 22) {
+            ctx!.fillStyle = `rgba(248, 248, 246, ${(alpha * 2.2).toFixed(4)})`;
+            ctx!.font = `400 ${Math.floor(b.size * 0.62)}px "LXGW WenKai TC", "Kaiti TC", serif`;
+            ctx!.fillText(b.char, 0, 1);
+          }
+        } else {
+          ctx!.strokeStyle = `rgba(${inkBase}, ${alpha.toFixed(4)})`;
+          ctx!.lineWidth = 0.85;
+          ctx!.strokeRect(-b.size / 2, -b.size / 2, b.size, b.size);
+          if (b.char && b.size >= 20) {
+            ctx!.fillStyle = `rgba(${inkBase}, ${(alpha * 1.1).toFixed(4)})`;
+            ctx!.font = `400 ${Math.floor(b.size * 0.6)}px "LXGW WenKai TC", "Kaiti TC", serif`;
+            ctx!.fillText(b.char, 0, 1);
+          }
+        }
+        ctx!.restore();
+      }
+
+      // Faint floating calligraphy glyphs that subtly breathe in and dissolve out (若隱若現).
       for (const g of glyphs) {
         if (animate) {
           g.y -= g.speed * dt;
           if (g.y < -g.size * 1.4) {
-            g.y = height + g.size * 1.1;
+            g.y = height + g.size * 1.2;
           }
         }
 
         const progress = Math.max(0, Math.min(1, g.y / Math.max(height, 1)));
-        // Smooth fade in near bottom, peak mid-lower, dissolve and soften near top.
-        const fadeIn = Math.min(1, (1 - progress) * 3.2);
-        const fadeOut = Math.pow(progress, 0.85);
-        const alpha = g.maxAlpha * Math.min(fadeIn, fadeOut) * 1.25;
-        if (alpha <= 0.004) continue;
+        const verticalFade = Math.pow(Math.sin(progress * Math.PI), 0.9);
+        const breathe =
+          0.25 + 0.75 * (0.5 + 0.5 * Math.sin(elapsed * 0.55 + g.driftPhase));
+        const alpha = g.maxAlpha * verticalFade * breathe;
+        if (alpha <= 0.003) continue;
 
         const edgeX =
           g.side === 'left'
-            ? Math.max(38, width * g.offsetRatio)
-            : Math.min(width - 38, width * (1 - g.offsetRatio));
-        const swayX = Math.sin(elapsed * 0.4 + g.driftPhase) * g.driftAmp;
+            ? Math.max(26, width * g.offsetRatio)
+            : Math.min(width - 26, width * (1 - g.offsetRatio));
+        const swayX = Math.sin(elapsed * 0.35 + g.driftPhase) * g.driftAmp;
         const x = edgeX + swayX;
 
-        // Simulate soft ink bleed / defocus cheaply via layered translucent passes (no slow ctx.filter).
-        const bleed = (1 - progress) * 7;
+        const bleed = (1 - verticalFade) * 8 + 1.5;
         ctx!.save();
         ctx!.translate(x, g.y);
-        ctx!.rotate(g.rotation + Math.sin(elapsed * 0.25 + g.driftPhase) * 0.02);
+        ctx!.rotate(g.rotation + Math.sin(elapsed * 0.22 + g.driftPhase) * 0.025);
         ctx!.font = `400 ${g.size}px "LXGW WenKai TC", "Kaiti TC", "STKaiti", serif`;
 
-        ctx!.fillStyle = `rgba(${inkBase}, ${(alpha * 0.42).toFixed(4)})`;
-        ctx!.fillText(g.char, -bleed * 0.45, 0);
-        ctx!.fillText(g.char, bleed * 0.45, 0);
+        ctx!.fillStyle = `rgba(${inkBase}, ${(alpha * 0.36).toFixed(4)})`;
+        ctx!.fillText(g.char, -bleed * 0.5, 0);
+        ctx!.fillText(g.char, bleed * 0.5, 0);
 
-        ctx!.fillStyle = `rgba(${inkBase}, ${(alpha * 0.65).toFixed(4)})`;
+        ctx!.fillStyle = `rgba(${inkBase}, ${(alpha * 0.7).toFixed(4)})`;
         ctx!.fillText(g.char, 0, 0);
         ctx!.restore();
       }

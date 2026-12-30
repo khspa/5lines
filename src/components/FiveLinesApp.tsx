@@ -54,6 +54,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const composerFormRef = useRef<HTMLFormElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const startButtonRef = useRef<HTMLButtonElement | null>(null);
   const initRequestRef = useRef(0);
 
   const [view, setView] = useState<ViewMode>('lobby');
@@ -510,7 +511,22 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                         <li key={story.id}>
                           <button
                             type="button"
-                            onClick={() => setSelectedId(story.id)}
+                            onClick={() => {
+                              setSelectedId(story.id);
+                              if (
+                                typeof window !== 'undefined' &&
+                                window.innerWidth < 1024
+                              ) {
+                                window.requestAnimationFrame(() => {
+                                  startButtonRef.current?.scrollIntoView({
+                                    behavior: 'smooth',
+                                    block: 'center',
+                                  });
+                                });
+                              }
+                            }}
+                            onDoubleClick={() => startStory(story)}
+                            title="雙擊直接進入"
                             aria-current={isSelected ? 'true' : undefined}
                             className={`group flex w-full items-baseline gap-4 border-l-2 py-5 pl-5 pr-2 text-start transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
                               isSelected
@@ -579,6 +595,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
 
                 <div className="mt-9 flex flex-wrap items-center gap-6">
                   <button
+                    ref={startButtonRef}
                     type="button"
                     onClick={() => startStory(selectedStory)}
                     className="ink-button"
@@ -586,7 +603,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                     開始這一段對話
                   </button>
                   <span className="text-xs tracking-widest text-muted">
-                    每局重新開局・入場附三條線索手牌
+                    每局重新開局・雙擊劇目亦可直接進入
                   </span>
                 </div>
               </article>
