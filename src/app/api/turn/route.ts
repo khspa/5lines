@@ -127,22 +127,28 @@ export async function POST(req: NextRequest) {
       score: nextScore,
       caughtTrap: nextCaughtTrap,
       ruleBrokenCount: nextRuleBrokenCount,
+      invertTriggered: output.invert_triggered,
     });
 
     // Ensure Turn 3 twist always aligns with actual mood/score and never echoes the unswayed static line when already swayed.
+    const defaultUnswayedTwist =
+      session.turn3_twist || story.variants[0].turn3_twist;
+    const defaultSwayedTwist =
+      session.turn3_twist_swayed || story.variants[0].turn3_twist_swayed;
     const rawTwist = output.turn_twist;
-    const echoedUnswayed = nextScore >= 2 && rawTwist === story.turn3_twist;
+    const echoedUnswayed =
+      nextScore >= 2 && rawTwist === defaultUnswayedTwist;
     const turnTwist =
       !ending && turn === 2
         ? !rawTwist || echoedUnswayed
           ? nextScore >= 2
-            ? story.turn3_twist_swayed
-            : story.turn3_twist
+            ? defaultSwayedTwist
+            : defaultUnswayedTwist
           : rawTwist
         : '';
 
     console.info(
-      `[/api/turn] story=${storyId} turn=${turn} model=${model} yue=${isCantonese} prevMood=${previousMood || '-'} mood=${output.mood} delta=${output.delta} broken=${output.rule_broken} trap=${output.caught_trap} ms=${Date.now() - startedAt}`
+      `[/api/turn] story=${storyId} variant=${session.variantId || '-'} turn=${turn} model=${model} yue=${isCantonese} prevMood=${previousMood || '-'} mood=${output.mood} delta=${output.delta} broken=${output.rule_broken} trap=${output.caught_trap} invert=${output.invert_triggered} ending=${ending?.kind || '-'} ms=${Date.now() - startedAt}`
     );
 
     const payload: TurnResponse = {
@@ -154,6 +160,8 @@ export async function POST(req: NextRequest) {
       delta: output.delta,
       rule_broken: output.rule_broken,
       caught_trap: output.caught_trap,
+      invert_triggered: output.invert_triggered,
+      note: output.note,
       margin_note: output.margin_note,
       nextScore,
       nextCaughtTrap,

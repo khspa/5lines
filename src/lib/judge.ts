@@ -5,12 +5,14 @@ import {
   ThinkingLevel,
   Type,
 } from '@google/genai';
+import { pickStoryVariant } from './stories';
 import type {
   EndingKind,
   EndingReveal,
   HistoryEntry,
   SessionData,
   StoryDefinition,
+  StoryVariant,
 } from './types';
 
 export const TOTAL_TURNS = 5;
@@ -57,19 +59,19 @@ const SESSION_INIT_SCHEMA = {
     player_ammo: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: '固定 3 條簡短繁體中文書面語手牌，每條 16–28 字，禁用斜線雙選項',
+      description: '固定 3 條簡短繁體中文書面語手牌，每條 20–36 字，禁用斜線雙選項',
     },
     hidden_agenda: {
       type: Type.STRING,
-      description: '1 句精準短句（35 字內），本局對手真正放不下的隱藏執念',
+      description: '1 句精準短句（45 字內），保留本局變體核心隱藏執念',
     },
     trap_clause: {
       type: Type.STRING,
-      description: '1 句簡短條件（35 字內），本局暗藏的文字空隙或試探陷阱',
+      description: '1 句簡短條件（45 字內），保留本局變體核心文字暗門',
     },
     opening_line: {
       type: Type.STRING,
-      description: '1–2 句純繁體中文書面語開場對白，含中文引號「」',
+      description: '1–2 句純繁體中文書面語開場對白，含中文引號「」，自然藏入微弱線索',
     },
   },
   required: ['player_ammo', 'hidden_agenda', 'trap_clause', 'opening_line'],
@@ -94,7 +96,7 @@ const TURN_RESPONSE_SCHEMA = {
     turn_twist: {
       type: Type.STRING,
       description:
-        '僅在第 2 回合輸出 1 句貼合當下神情與動搖程度的轉折旁白；其餘回合請輸出空字串 ""',
+        '僅在第 2 回合且尚未結束時輸出 1 句貼合當下神情與動搖程度的轉折旁白；其餘回合請輸出空字串 ""',
     },
     delta: {
       type: Type.INTEGER,
@@ -107,6 +109,16 @@ const TURN_RESPONSE_SCHEMA = {
     caught_trap: {
       type: Type.BOOLEAN,
       description: '若玩家成功識破或主動封堵「本局文字暗門」為 true，否則 false',
+    },
+    invert_triggered: {
+      type: Type.BOOLEAN,
+      description:
+        '僅當玩家放棄原本求放行／求停止，轉而以真誠、不觸犯紅線的態度主動提出留下、替對方承擔或陪他一起面對時為 true，否則 false',
+    },
+    note: {
+      type: Type.STRING,
+      description:
+        '12 字以內的極短對手內心批註（無句號，例如「這句鬆了半寸」「他開始防備了」「差點踩中暗門」「剛好避開忌諱」）',
     },
     margin_note: {
       type: Type.STRING,
@@ -121,6 +133,8 @@ const TURN_RESPONSE_SCHEMA = {
     'delta',
     'rule_broken',
     'caught_trap',
+    'invert_triggered',
+    'note',
     'margin_note',
   ],
 };
@@ -133,6 +147,8 @@ export interface RawJudgeOutput {
   delta: -1 | 0 | 1 | 2;
   rule_broken: boolean;
   caught_trap: boolean;
+  invert_triggered: boolean;
+  note: string;
   margin_note: string;
 }
 
@@ -142,12 +158,21 @@ export function getGeminiApiKey(): string | null {
   return key;
 }
 
-export function getStaticSession(story: StoryDefinition): SessionData {
+export function getStaticSession(
+  story: StoryDefinition,
+  variant?: StoryVariant
+): SessionData {
+  const chosen = variant ?? story.variants[0];
   return {
-    player_ammo: [...story.player_ammo] as [string, string, string],
-    hidden_agenda: story.hidden_agenda,
-    trap_clause: story.trap_clause,
-    opening_line: story.opening_line,
+    variantId: chosen.id,
+    player_ammo: [...chosen.player_ammo] as [string, string, string],
+    hidden_agenda: chosen.hidden_agenda,
+    trap_clause: chosen.trap_clause,
+    opening_hint: chosen.opening_hint,
+    opening_line: chosen.opening_line,
+    seed_angle: chosen.seed_angle,
+    turn3_twist: chosen.turn3_twist,
+    turn3_twist_swayed: chosen.turn3_twist_swayed,
   };
 }
 
@@ -155,39 +180,51 @@ export function sanitizeSessionData(
   raw: unknown,
   story: StoryDefinition
 ): SessionData {
-  const fallback = getStaticSession(story);
-  if (!raw || typeof raw !== 'object') return fallback;
-  const record = raw as Record<string, unknown>;
+  const rawRecord =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const rawVariantId =
+    rawRecord && typeof rawRecord.variantId === 'string'
+      ? rawRecord.variantId.trim()
+      : '';
+  const matchedVariant =
+    story.variants.find((v) => v.id === rawVariantId) ?? story.variants[0];
+  const fallback = getStaticSession(story, matchedVariant);
+  if (!rawRecord) return fallback;
 
-  const ammo = Array.isArray(record.player_ammo)
-    ? record.player_ammo
+  const ammo = Array.isArray(rawRecord.player_ammo)
+    ? rawRecord.player_ammo
         .map((item) => (typeof item === 'string' ? item.trim().slice(0, 140) : ''))
         .filter(Boolean)
     : [];
 
   const hiddenAgenda =
-    typeof record.hidden_agenda === 'string' && record.hidden_agenda.trim()
-      ? record.hidden_agenda.trim().slice(0, 260)
+    typeof rawRecord.hidden_agenda === 'string' && rawRecord.hidden_agenda.trim()
+      ? rawRecord.hidden_agenda.trim().slice(0, 260)
       : fallback.hidden_agenda;
 
   const trapClause =
-    typeof record.trap_clause === 'string' && record.trap_clause.trim()
-      ? record.trap_clause.trim().slice(0, 220)
+    typeof rawRecord.trap_clause === 'string' && rawRecord.trap_clause.trim()
+      ? rawRecord.trap_clause.trim().slice(0, 220)
       : fallback.trap_clause;
 
   const openingLine =
-    typeof record.opening_line === 'string' && record.opening_line.trim()
-      ? ensureQuotes(record.opening_line.trim().slice(0, 240))
+    typeof rawRecord.opening_line === 'string' && rawRecord.opening_line.trim()
+      ? ensureQuotes(rawRecord.opening_line.trim().slice(0, 240))
       : fallback.opening_line;
 
   return {
+    variantId: matchedVariant.id,
     player_ammo:
       ammo.length === 3
         ? ([ammo[0], ammo[1], ammo[2]] as [string, string, string])
         : fallback.player_ammo,
     hidden_agenda: hiddenAgenda,
     trap_clause: trapClause,
+    opening_hint: matchedVariant.opening_hint,
     opening_line: openingLine,
+    seed_angle: matchedVariant.seed_angle,
+    turn3_twist: matchedVariant.turn3_twist,
+    turn3_twist_swayed: matchedVariant.turn3_twist_swayed,
   };
 }
 
@@ -196,25 +233,33 @@ function sanitizeFerryNaming(text: string, storyId: string): string {
   return text.replace(/冥河/g, '三渡川').replace(/冥界/g, '彼岸');
 }
 
-function buildInitPrompt(story: StoryDefinition, seedAngle: string): string {
+function buildInitPrompt(
+  story: StoryDefinition,
+  variant: StoryVariant
+): string {
   const namingGuard =
     story.id === 'ferry'
       ? '\n- 專有名詞鐵律：渡口與河流一律稱「三渡川」，嚴禁出現「冥河」或「冥界」二字。'
       : '';
 
-  return `你是互動談判劇《${story.title}》的開局編劇。請根據世界觀與本局方向，為「同一個現代普通人主角」設計一組彼此緊密呼應、克制寫實的開局設定。
+  return `你是互動談判劇《${story.title}》的開局編劇。請根據世界觀與「本局抽中的執念／暗門變體」，為同一個現代普通人主角設計一組彼此緊密呼應、克制寫實的開局手牌與開場對白。
 
 【固定世界觀】
 - 場景：${story.place}
 - 對手：${story.opponent_name}
 - 玩家目的：${story.goal}
-- 絕對紅線：${story.redline}
-- 本局故事方向：${seedAngle}${namingGuard}
+- 絕對紅線：${story.redline}${namingGuard}
+
+【本局鎖定變體（必須嚴格圍繞以下真相設計，不可偏離成其他主題）】
+- 故事方向：${variant.seed_angle}
+- 對手隱藏執念：${variant.hidden_agenda}
+- 本局文字暗門：${variant.trap_clause}
+- 開場微弱線索（必須自然藏進 opening_line，不可生硬劇透）：${variant.opening_hint}
 
 【三條手牌的強制連動結構（必須圍繞同一個真實理由，不可各自獨立）】
 1. 第 1 條（你當下的處境／身邊的日常物件）：用「你……」開頭，寫出 1 件貼近現代生活的微小物件或剛發生的事實，直接牽動你的個人理由（禁止同時列出多個選項或斜線「／」）。
-2. 第 2 條（你觀察到的對手細節／共同破綻）：用「你……」開頭，寫出你留意到對手的細微習慣、軟肋或心虛處，必須能與第 1 條互相呼應，形成切入點。
-3. 第 3 條（談判規則／暗門線索）：用「你……」開頭，點出這場對話裡必須小心的口頭約定陷阱、時間算法或對方真正忌諱的雷區。
+2. 第 2 條（你觀察到的對手細節／共同破綻）：用「你……」開頭，寫出你留意到對手的細微習慣、軟肋或心虛處，必須與「本局隱藏執念」及第 1 條互相呼應。
+3. 第 3 條（談判規則／暗門線索）：用「你……」開頭，點出「本局文字暗門」所提醒的口頭約定陷阱、時間算法或對方忌諱的雷區。
 
 【嚴格禁忌】
 - 全部 3 條手牌一律使用第二人稱敘述（「你」指主角、「他」指對手），嚴禁寫成第一人稱「我能……／我手握……」推銷台詞。
@@ -223,9 +268,9 @@ function buildInitPrompt(story: StoryDefinition, seedAngle: string): string {
 - 每條手牌 20–36 字，純繁體中文書面語，嚴禁粵語口語字。
 
 【其他欄位】
-- hidden_agenda：1 句精準短句（35 字內），點出對手本局真正放不下的執念，且與第 1、2 條手牌緊密相連。
-- trap_clause：1 句簡短條件（35 字內），對手本局暗藏的文字空隙或試探陷阱，須呼應第 3 條手牌。
-- opening_line：對手的第一句開場白（1–2 句短對白，含中文引號「」，勿混入動作旁白），純繁體中文書面語，嚴禁粵語口語字。
+- hidden_agenda：請忠實保留上方「對手隱藏執念」核心（45 字內）。
+- trap_clause：請忠實保留上方「本局文字暗門」核心（45 字內）。
+- opening_line：對手的第一句開場白（1–2 句短對白，含中文引號「」，勿混入動作旁白），自然藏入「開場微弱線索」，純繁體中文書面語，嚴禁粵語口語字。
 
 請嚴格回傳純 JSON（無 markdown 圍欄）：
 {
@@ -239,18 +284,21 @@ function buildInitPrompt(story: StoryDefinition, seedAngle: string): string {
 export async function runDynamicSessionInit(params: {
   story: StoryDefinition;
   apiKey: string | null;
+  previousVariantId?: string;
 }): Promise<{ session: SessionData; fallback: boolean; model: string }> {
-  const { story, apiKey } = params;
+  const { story, apiKey, previousVariantId } = params;
+  const variant = pickStoryVariant(story, previousVariantId);
+
   if (!apiKey) {
-    return { session: getStaticSession(story), fallback: true, model: 'static' };
+    return {
+      session: getStaticSession(story, variant),
+      fallback: true,
+      model: 'static',
+    };
   }
 
-  const seedAngle =
-    story.seed_angles[Math.floor(Math.random() * story.seed_angles.length)] ??
-    story.hidden_agenda;
-
   const ai = new GoogleGenAI({ apiKey });
-  const prompt = buildInitPrompt(story, seedAngle);
+  const prompt = buildInitPrompt(story, variant);
   const deadline = Date.now() + INIT_TIMEOUT_MS;
   let lastReason = 'UNKNOWN';
 
@@ -263,11 +311,11 @@ export async function runDynamicSessionInit(params: {
       const resp = await withTimeout(
         ai.models.generateContent({
           model,
-          contents: `請為本局生成一組彼此連動、寫實克制的全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
+          contents: `請為本局變體 ${variant.id} 生成一組彼此連動、寫實克制的全新開局（隨機編號：${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}）。`,
           config: {
             systemInstruction: prompt,
-            temperature: 0.78,
-            maxOutputTokens: 320,
+            temperature: 0.72,
+            maxOutputTokens: 380,
             responseMimeType: 'application/json',
             responseSchema: SESSION_INIT_SCHEMA,
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -301,23 +349,15 @@ export async function runDynamicSessionInit(params: {
             )
             .filter(Boolean)
         : [];
-      const hiddenAgenda =
-        typeof parsed.hidden_agenda === 'string'
-          ? sanitizeFerryNaming(parsed.hidden_agenda.trim(), story.id)
-          : '';
-      const trapClause =
-        typeof parsed.trap_clause === 'string'
-          ? sanitizeFerryNaming(parsed.trap_clause.trim(), story.id)
-          : '';
       const openingLine =
         typeof parsed.opening_line === 'string'
           ? sanitizeFerryNaming(parsed.opening_line.trim(), story.id)
           : '';
 
-      if (ammo.length !== 3 || !hiddenAgenda || !trapClause || !openingLine) {
+      if (ammo.length !== 3 || !openingLine) {
         lastReason = `INCOMPLETE_${model}`;
         console.warn(
-          `[/api/session/init] Incomplete fields from ${model}: ammo=${ammo.length} hidden=${Boolean(hiddenAgenda)} trap=${Boolean(trapClause)} open=${Boolean(openingLine)}`
+          `[/api/session/init] Incomplete fields from ${model}: ammo=${ammo.length} open=${Boolean(openingLine)}`
         );
         continue;
       }
@@ -332,11 +372,15 @@ export async function runDynamicSessionInit(params: {
 
       return {
         session: {
+          variantId: variant.id,
           player_ammo: [ammo[0], ammo[1], ammo[2]],
-          hidden_agenda: hiddenAgenda.slice(0, 260),
-          trap_clause: trapClause.slice(0, 220),
+          hidden_agenda: variant.hidden_agenda,
+          trap_clause: variant.trap_clause,
+          opening_hint: variant.opening_hint,
           opening_line: ensureQuotes(openingLine.slice(0, 240)),
-          seed_angle: seedAngle,
+          seed_angle: variant.seed_angle,
+          turn3_twist: variant.turn3_twist,
+          turn3_twist_swayed: variant.turn3_twist_swayed,
         },
         fallback: false,
         model,
@@ -344,17 +388,17 @@ export async function runDynamicSessionInit(params: {
     } catch (err) {
       lastReason = err instanceof Error ? err.message : String(err);
       console.warn(
-        `[/api/session/init] attempt failed story=${story.id} model=${model} reason=${lastReason}`
+        `[/api/session/init] attempt failed story=${story.id} variant=${variant.id} model=${model} reason=${lastReason}`
       );
       // Continue trying the next model in pool even if this model timed out or returned 503.
     }
   }
 
   console.warn(
-    `[/api/session/init] fallback story=${story.id} reason=${lastReason}`
+    `[/api/session/init] fallback story=${story.id} variant=${variant.id} reason=${lastReason}`
   );
   return {
-    session: getStaticSession(story),
+    session: getStaticSession(story, variant),
     fallback: true,
     model: 'fallback',
   };
@@ -395,7 +439,7 @@ export function buildSystemPrompt(params: {
 
   const twistRule =
     turn === 2
-      ? `- 本回合為第 2 回合結束：請在 turn_twist 欄位即時寫出 1 句緊接著的環境或轉折旁白（無括號、無引號，勿照抄範例原句），必須與你本輪的 action、mood 及分數走勢完全一致。若本輪累計動搖分 >= 2 或對方已鬆動，請描寫對方遲疑放緩卻仍未徹底讓步的臨界瞬間；若尚未動搖，則帶出時間逼近而對方仍未讓步的緊迫感。`
+      ? `- 本回合為第 2 回合結束：若本句後尚未結束，請在 turn_twist 欄位即時寫出 1 句緊接著的環境或轉折旁白（無括號、無引號，勿照抄範例原句），必須與你本輪的 action、mood 及分數走勢完全一致。若本輪累計動搖分 >= 2 或對方已鬆動，請描寫對方遲疑放緩卻仍未徹底讓步的臨界瞬間；若尚未動搖，則帶出時間逼近而對方仍未讓步的緊迫感。`
       : '- 非第 2 回合，turn_twist 請留空字串 ""。';
 
   return `你同時擔任互動談判劇《${story.title}》中的【對手角色：${story.opponent_name}】以及【幕後裁判】。
@@ -409,23 +453,27 @@ ${languageRule}
   ${ammoText}
 - 對手本局隱藏執念：${session.hidden_agenda}
 - 本局文字暗門：${session.trap_clause}
+- 隱藏反轉結局條件（絕不可主動提示玩家）：${story.invert_hint}
 - 當前進度：第 ${turn} / ${TOTAL_TURNS} 句，累計動搖分 ${score}（滿 3 分視為原則上動搖），已觸犯紅線 ${ruleBrokenCount} 次，暗門已封堵：${caughtTrap ? '是' : '否'}。
 ${moodRule}
 ${twistRule}
 
 【裁判評分標準】
-1. rule_broken：若玩家明確觸犯「絕對紅線」設為 true（delta 必須為 -1），否則 false。
+1. rule_broken：若玩家明確觸犯「絕對紅線」設為 true（delta 必須為 -1，且 invert_triggered 必須為 false），否則 false。
 2. caught_trap：${caughtTrap ? '暗門已於先前封堵，除非本句再度明確呼應關鍵條件，否則請設為 false。' : '若玩家本句成功識破或主動封堵「本局文字暗門」設為 true。'}
-3. delta（-1 / 0 / 1 / 2）：
+3. invert_triggered：嚴格判定！僅當玩家放棄原本求放行／求停止的目標，並以真誠、克制且不觸犯紅線的態度符合「隱藏反轉結局條件」時設為 true；若是敷衍、玩笑、反諷、消極求死或觸犯紅線，一律設為 false。
+4. delta（-1 / 0 / 1 / 2）：
    - 2：精準觸碰對手本局隱藏執念，或巧妙運用本局手牌令對方防線明顯鬆動。
    - 1：有效推進、承接對方上一句追問、或展現高明談判切入點。
    - 0：停留在空泛說辭或無效求饒（對白仍須直接針對玩家說法反駁，絕不可重複上一句台詞）。
    - -1：觸犯紅線、居高臨下說教或激怒對方。
+5. 收束節奏：若你判定本句後「累計動搖分已滿 3 且暗門已封堵」或「invert_triggered 為 true」，請在 line 中給予有分量的停頓與收束感（仍嚴格遵守語言規則）。
 
 【欄位拆分規範】
 - action：1 句簡短動作或神態旁白（用第二人稱「你」指代主角，不可寫「玩家」；例如：他目光在封口停了一瞬，手指緩緩鬆開）。不要加括號或引號；不需要時可留空字串 ""。
 - line：僅輸出引號「」內的純台詞（2 至 3 句簡練對白），嚴禁將動作或表情旁白寫進 line。
 - mood：嚴格 4 字以內。
+- note：12 字以內的極短對手內心批註（無句號，例如「這句鬆了半寸」「他開始防備了」「差點踩中暗門」「剛好避開忌諱」）。
 - margin_note：給終局復盤看的 1 句幕後批註（35 字內）。
 
 嚴格回傳純 JSON（禁止 markdown 圍欄）：
@@ -437,6 +485,8 @@ ${twistRule}
   "delta": 1,
   "rule_broken": false,
   "caught_trap": false,
+  "invert_triggered": false,
+  "note": "這句鬆了半寸",
   "margin_note": "1 句幕後批註"
 }`;
 }
@@ -537,6 +587,29 @@ function parseJsonObject(rawText: string): Record<string, unknown> | null {
   }
 }
 
+function trimShortNote(
+  raw: unknown,
+  ruleBroken: boolean,
+  caughtTrap: boolean,
+  invertTriggered: boolean,
+  delta: -1 | 0 | 1 | 2
+): string {
+  if (typeof raw === 'string') {
+    const cleaned = raw
+      .trim()
+      .replace(/^[「『（("']+|[」』）)"'。！!；;]+$/g, '')
+      .trim();
+    if (cleaned) return cleaned.slice(0, 12);
+  }
+  if (ruleBroken) return '踩中了忌諱';
+  if (invertTriggered) return '他徹底愣住了';
+  if (caughtTrap) return '剛好封住暗門';
+  if (delta >= 2) return '這句鬆了半寸';
+  if (delta === 1) return '防線微微晃動';
+  if (delta === 0) return '話沒打到要害';
+  return '他開始防備了';
+}
+
 function parseJudgeJson(rawText: string): RawJudgeOutput | null {
   const candidate = parseJsonObject(rawText);
   if (!candidate) return null;
@@ -550,6 +623,7 @@ function parseJudgeJson(rawText: string): RawJudgeOutput | null {
 
   const ruleBroken = Boolean(candidate.rule_broken);
   const caughtTrap = Boolean(candidate.caught_trap);
+  const invertTriggered = !ruleBroken && Boolean(candidate.invert_triggered);
   const delta = clampDelta(candidate.delta, ruleBroken);
   const mood = trimMood(
     typeof candidate.mood === 'string' ? candidate.mood : ''
@@ -558,18 +632,27 @@ function parseJudgeJson(rawText: string): RawJudgeOutput | null {
     typeof candidate.turn_twist === 'string'
       ? cleanActionText(candidate.turn_twist)
       : '';
+  const note = trimShortNote(
+    candidate.note,
+    ruleBroken,
+    caughtTrap,
+    invertTriggered,
+    delta
+  );
   const marginNote =
     typeof candidate.margin_note === 'string' && candidate.margin_note.trim()
       ? candidate.margin_note.trim().slice(0, 80)
       : ruleBroken
         ? '這句話踩中了劇本明示的絕對紅線。'
-        : caughtTrap
-          ? '你察覺並封住了對方藏在字面下的暗門。'
-          : delta >= 2
-            ? '這句話直接碰到了對方真正放不下的地方。'
-            : delta === 1
-              ? '說法有推進力，令對方願意再多聽一句。'
-              : '說辭仍停在表層，未能撼動對方的立場。';
+        : invertTriggered
+          ? '你沒有再索求答案，反而做出了令對手意想不到的選擇。'
+          : caughtTrap
+            ? '你察覺並封住了對方藏在字面下的暗門。'
+            : delta >= 2
+              ? '這句話直接碰到了對方真正放不下的地方。'
+              : delta === 1
+                ? '說法有推進力，令對方願意再多聽一句。'
+                : '說辭仍停在表層，未能撼動對方的立場。';
 
   return {
     action,
@@ -579,6 +662,8 @@ function parseJudgeJson(rawText: string): RawJudgeOutput | null {
     delta,
     rule_broken: ruleBroken,
     caught_trap: caughtTrap,
+    invert_triggered: invertTriggered,
+    note,
     margin_note: marginNote,
   };
 }
@@ -644,7 +729,7 @@ export async function runDualRoleJudge(params: {
       ? ThinkingLevel.LOW
       : ThinkingLevel.MINIMAL;
 
-    const maxTokens = params.turn === 2 ? 320 : 280;
+    const maxTokens = params.turn === 2 ? 380 : 340;
 
     const configVariants = [
       {
@@ -664,7 +749,7 @@ export async function runDualRoleJudge(params: {
       {
         systemInstruction,
         temperature: 0.65,
-        maxOutputTokens: 380,
+        maxOutputTokens: 420,
         responseMimeType: 'application/json',
         responseSchema: TURN_RESPONSE_SCHEMA,
         safetySettings: [
@@ -723,23 +808,43 @@ export function resolveEnding(params: {
   score: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
+  invertTriggered?: boolean;
 }): EndingReveal | null {
-  const { story, session, turn, score, caughtTrap, ruleBrokenCount } = params;
-  const isFinished = turn >= TOTAL_TURNS || ruleBrokenCount >= 2;
+  const {
+    story,
+    session,
+    turn,
+    score,
+    caughtTrap,
+    ruleBrokenCount,
+    invertTriggered = false,
+  } = params;
+
+  const isCleanWin = score >= 3 && caughtTrap && ruleBrokenCount < 2;
+  const isFinished =
+    ruleBrokenCount >= 2 ||
+    invertTriggered ||
+    isCleanWin ||
+    turn >= TOTAL_TURNS;
+
   if (!isFinished) return null;
 
   let kind: EndingKind;
+  let wasRuleBroken = false;
   if (ruleBrokenCount >= 2) {
-    kind = 'broken';
+    kind = 'fail';
+    wasRuleBroken = true;
+  } else if (invertTriggered) {
+    kind = 'invert';
   } else if (score >= 3 && caughtTrap) {
-    kind = 'perfect';
+    kind = 'win';
   } else if (score >= 3) {
-    kind = 'narrow';
+    kind = 'pyrrhic';
   } else {
-    kind = 'failed';
+    kind = 'fail';
   }
 
-  const copy = story.endings[kind];
+  const copy = wasRuleBroken ? story.broken_ending : story.endings[kind];
   return {
     kind,
     title: copy.title,
@@ -748,7 +853,9 @@ export function resolveEnding(params: {
     hiddenAgenda: session.hidden_agenda,
     trapClause: session.trap_clause,
     finalScore: score,
+    linesUsed: turn,
     caughtTrap,
     ruleBrokenCount,
+    wasRuleBroken,
   };
 }

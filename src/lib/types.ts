@@ -1,6 +1,6 @@
 export type StoryId = 'ferry' | 'phone' | 'bus';
 
-export type EndingKind = 'broken' | 'perfect' | 'narrow' | 'failed';
+export type EndingKind = 'win' | 'pyrrhic' | 'invert' | 'fail';
 
 export interface StoryEndingCopy {
   title: string;
@@ -8,16 +8,33 @@ export interface StoryEndingCopy {
   epilogue: string;
 }
 
-export interface SessionData {
+export interface StoryVariant {
+  id: string;
+  seed_angle: string;
   player_ammo: [string, string, string];
   hidden_agenda: string;
   trap_clause: string;
+  opening_hint: string;
+  opening_line: string;
+  turn3_twist: string;
+  turn3_twist_swayed: string;
+}
+
+export interface SessionData {
+  variantId?: string;
+  player_ammo: [string, string, string];
+  hidden_agenda: string;
+  trap_clause: string;
+  opening_hint?: string;
   opening_line: string;
   seed_angle?: string;
+  turn3_twist?: string;
+  turn3_twist_swayed?: string;
 }
 
 export interface SessionInitResponse extends SessionData {
   storyId: StoryId;
+  variantId: string;
   fallback: boolean;
 }
 
@@ -30,18 +47,14 @@ export interface StoryDefinition {
   goal: string;
   redline: string;
   loading_text: string;
-  seed_angles: string[];
-  player_ammo: [string, string, string];
-  hidden_agenda: string;
-  trap_clause: string;
+  invert_hint: string;
   opening_stage: string;
-  opening_line: string;
-  turn3_twist: string;
-  turn3_twist_swayed: string;
+  variants: [StoryVariant, StoryVariant, StoryVariant];
   endings: Record<EndingKind, StoryEndingCopy>;
+  broken_ending: StoryEndingCopy;
 }
 
-/** Public subset sent to the lobby/client. */
+/** Public subset sent to the lobby/client (no hidden_agenda, trap_clause, or invert_hint). */
 export interface PublicStoryDefinition {
   id: StoryId;
   order: string;
@@ -84,6 +97,7 @@ export interface TurnEvaluation {
   delta: -1 | 0 | 1 | 2;
   ruleBroken: boolean;
   caughtTrap: boolean;
+  note: string;
   marginNote: string;
 }
 
@@ -95,8 +109,11 @@ export interface EndingReveal {
   hiddenAgenda: string;
   trapClause: string;
   finalScore: number;
+  linesUsed: number;
   caughtTrap: boolean;
   ruleBrokenCount: number;
+  wasRuleBroken?: boolean;
+  isEarlyExit?: boolean;
 }
 
 export interface TurnResponse {
@@ -108,6 +125,8 @@ export interface TurnResponse {
   delta: -1 | 0 | 1 | 2;
   rule_broken: boolean;
   caught_trap: boolean;
+  invert_triggered: boolean;
+  note: string;
   margin_note: string;
   nextScore: number;
   nextCaughtTrap: boolean;

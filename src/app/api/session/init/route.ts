@@ -25,6 +25,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const previousVariantId =
+    typeof body.previousVariantId === 'string'
+      ? body.previousVariantId.trim().slice(0, 40)
+      : undefined;
+
   const story = STORY_MAP[storyId];
   const apiKey = getGeminiApiKey();
   const startedAt = Date.now();
@@ -32,20 +37,24 @@ export async function POST(req: NextRequest) {
   const { session, fallback, model } = await runDynamicSessionInit({
     story,
     apiKey,
+    previousVariantId,
   });
 
   console.info(
-    `[/api/session/init] story=${storyId} fallback=${fallback} model=${model} ms=${Date.now() - startedAt}`
+    `[/api/session/init] story=${storyId} variant=${session.variantId} prev=${previousVariantId || '-'} fallback=${fallback} model=${model} ms=${Date.now() - startedAt}`
   );
 
   const payload: SessionInitResponse = {
     storyId,
+    variantId: session.variantId || story.variants[0].id,
     fallback,
     player_ammo: session.player_ammo,
     hidden_agenda: session.hidden_agenda,
     trap_clause: session.trap_clause,
     opening_line: session.opening_line,
     seed_angle: session.seed_angle,
+    turn3_twist: session.turn3_twist,
+    turn3_twist_swayed: session.turn3_twist_swayed,
   };
 
   return NextResponse.json(payload);

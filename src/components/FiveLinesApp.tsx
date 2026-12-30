@@ -3,8 +3,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   MessageSquare,
   RotateCcw,
   Square,
@@ -29,6 +31,56 @@ import InkBackgroundCanvas, { type InkScene } from './InkBackgroundCanvas';
 
 const TOTAL_TURNS = 5;
 const CHINESE_NUMERALS = ['零', '一', '二', '三', '四', '五'] as const;
+const ENDING_ORDER: readonly EndingKind[] = [
+  'win',
+  'pyrrhic',
+  'invert',
+  'fail',
+] as const;
+
+function readBestLines(storyId: StoryId): number | null {
+  try {
+    const raw = window.localStorage.getItem(`sway_best_lines_${storyId}`);
+    if (!raw) return null;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 1 && parsed <= TOTAL_TURNS
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function readUnlockedEndings(storyId: StoryId): EndingKind[] {
+  try {
+    const raw = window.localStorage.getItem(`sway_endings_${storyId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is EndingKind =>
+      ENDING_ORDER.includes(item as EndingKind)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function readLastVariantId(storyId: StoryId): string | undefined {
+  try {
+    const raw = window.localStorage.getItem(`sway_last_variant_${storyId}`);
+    return raw && raw.trim() ? raw.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private-browsing errors.
+  }
+}
 
 type ViewMode = 'lobby' | 'initializing' | 'dialogue' | 'ending';
 
@@ -56,11 +108,23 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const startButtonRef = useRef<HTMLButtonElement | null>(null);
   const initRequestRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [view, setView] = useState<ViewMode>('lobby');
   const [selectedId, setSelectedId] = useState<StoryId>(stories[0].id);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+
+  // Persisted replayability progress (loaded after mount for hydration safety)
+  const [bestLinesMap, setBestLinesMap] = useState<
+    Partial<Record<StoryId, number>>
+  >({});
+  const [unlockedEndingsMap, setUnlockedEndingsMap] = useState<
+    Partial<Record<StoryId, EndingKind[]>>
+  >({});
+  const [lastVariantMap, setLastVariantMap] = useState<
+    Partial<Record<StoryId, string>>
+  >({});
 
   // Active session state
   const [activeStory, setActiveStory] = useState<PublicStoryDefinition>(stories[0]);
@@ -75,6 +139,8 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const [mood, setMood] = useState('靜候開口');
   const [hasOpponentMood, setHasOpponentMood] = useState(false);
   const [ending, setEnding] = useState<EndingReveal | null>(null);
+  const [isNewRecord, setIsNewRecord] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
   const [showAmmo, setShowAmmo] = useState(true);
 
   const [draft, setDraft] = useState('');
@@ -123,9 +189,24 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     });
   }, [evaluations]);
 
-  // Sync persisted sound preference, first-gesture unlock, and tab visibility.
+  // Sync persisted sound preference, replayability progress, first-gesture unlock, and tab visibility.
   useEffect(() => {
     setSoundEnabled(soundEngine.isEnabled());
+
+    const nextBest: Partial<Record<StoryId, number>> = {};
+    const nextEndings: Partial<Record<StoryId, EndingKind[]>> = {};
+    const nextLastVariant: Partial<Record<StoryId, string>> = {};
+    for (const s of stories) {
+      const best = readBestLines(s.id);
+      if (best !== null) nextBest[s.id] = best;
+      const unlocked = readUnlockedEndings(s.id);
+      if (unlocked.length > 0) nextEndings[s.id] = unlocked;
+      const lastVar = readLastVariantId(s.id);
+      if (lastVar) nextLastVariant[s.id] = lastVar;
+    }
+    setBestLinesMap(nextBest);
+    setUnlockedEndingsMap(nextEndings);
+    setLastVariantMap(nextLastVariant);
 
     const handleFirstGesture = () => {
       soundEngine.unlock();
@@ -142,8 +223,9 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       window.removeEventListener('pointerdown', handleFirstGesture);
       window.removeEventListener('keydown', handleFirstGesture);
       document.removeEventListener('visibilitychange', handleVisibility);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
-  }, []);
+  }, [stories]);
 
   // Crossfade procedural ambient bed smoothly with active scene.
   useEffect(() => {
@@ -166,6 +248,74 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     setSoundEnabled(next);
   }
 
+  function persistOutcome(storyId: StoryId, outcome: EndingReveal) {
+    if (outcome.isEarlyExit) {
+      setIsNewRecord(false);
+      return;
+    }
+
+    // Unlock ending dot for the 4 ending codes: win / pyrrhic / invert / fail
+    setUnlockedEndingsMap((prev) => {
+      const current = prev[storyId] ?? readUnlockedEndings(storyId);
+      if (current.includes(outcome.kind)) return prev;
+      const updated = [...current, outcome.kind];
+      writeStorage(`sway_endings_${storyId}`, JSON.stringify(updated));
+      return { ...prev, [storyId]: updated };
+    });
+
+    // Record shortest lines count when player swayed opponent (win or pyrrhic)
+    if (
+      (outcome.kind === 'win' || outcome.kind === 'pyrrhic') &&
+      outcome.linesUsed >= 1
+    ) {
+      const prevBest = bestLinesMap[storyId] ?? readBestLines(storyId);
+      if (prevBest === null || outcome.linesUsed < prevBest) {
+        writeStorage(`sway_best_lines_${storyId}`, String(outcome.linesUsed));
+        setBestLinesMap((prev) => ({ ...prev, [storyId]: outcome.linesUsed }));
+        setIsNewRecord(true);
+      } else {
+        setIsNewRecord(false);
+      }
+    } else {
+      setIsNewRecord(false);
+    }
+  }
+
+  async function copyShareResult() {
+    if (!ending) return;
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : '';
+    const isSwayed = ending.kind === 'win' || ending.kind === 'pyrrhic';
+    const summaryLine =
+      isSwayed && !ending.isEarlyExit
+        ? `用 ${ending.linesUsed} 句動搖了他（${ending.title}${isNewRecord ? '・新紀錄' : ''}）`
+        : ending.kind === 'invert'
+          ? `解鎖反轉結局：${ending.title}・${ending.subtitle}`
+          : `結局：${ending.title}`;
+    const text = [`《動搖》・${activeStory.title}`, summaryLine, origin]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const helper = document.createElement('textarea');
+      helper.value = text;
+      helper.style.position = 'fixed';
+      helper.style.opacity = '0';
+      document.body.appendChild(helper);
+      helper.select();
+      document.execCommand('copy');
+      document.body.removeChild(helper);
+    }
+
+    setCopiedShare(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedShare(false);
+    }, 2000);
+  }
+
   async function startStory(story: PublicStoryDefinition) {
     soundEngine.unlock();
     const requestId = initRequestRef.current + 1;
@@ -184,24 +334,34 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     setMood('靜候開口');
     setHasOpponentMood(false);
     setEnding(null);
+    setIsNewRecord(false);
+    setCopiedShare(false);
     setDraft('');
     setErrorText('');
     setShowAmmo(true);
     setView('initializing');
     window.scrollTo({ top: 0, behavior: 'auto' });
 
+    const previousVariantId =
+      lastVariantMap[story.id] ?? readLastVariantId(story.id);
+
     let nextSession: SessionData = {
       player_ammo: story.player_ammo,
       hidden_agenda: '',
       trap_clause: '',
       opening_line: story.opening_line,
+      turn3_twist: story.turn3_twist,
+      turn3_twist_swayed: story.turn3_twist_swayed,
     };
 
     try {
       const res = await fetch('/api/session/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storyId: story.id }),
+        body: JSON.stringify({
+          storyId: story.id,
+          previousVariantId,
+        }),
       });
 
       if (res.ok) {
@@ -212,12 +372,23 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           data.opening_line
         ) {
           nextSession = {
+            variantId: data.variantId,
             player_ammo: data.player_ammo,
             hidden_agenda: data.hidden_agenda || '',
             trap_clause: data.trap_clause || '',
             opening_line: data.opening_line,
             seed_angle: data.seed_angle,
+            turn3_twist: data.turn3_twist || story.turn3_twist,
+            turn3_twist_swayed:
+              data.turn3_twist_swayed || story.turn3_twist_swayed,
           };
+          if (data.variantId) {
+            writeStorage(`sway_last_variant_${story.id}`, data.variantId);
+            setLastVariantMap((prev) => ({
+              ...prev,
+              [story.id]: data.variantId,
+            }));
+          }
         }
       }
     } catch {
@@ -252,31 +423,34 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
 
   function finishEarly() {
     if (submitting) return;
-    let kind: EndingKind = 'failed';
+    let kind: EndingKind = 'fail';
+    let wasRuleBroken = false;
     let title = '提前結束';
     let subtitle = '主動離席';
     let epilogue =
       '你選擇在五句用盡之前收住了話頭。對手沒有多問，只靜靜看著你的背影淡入暮色——這場談判留下未竟的餘音。';
 
     if (ruleBrokenCount >= 2) {
-      kind = 'broken';
+      kind = 'fail';
+      wasRuleBroken = true;
       title = '觸犯禁忌';
       subtitle = '談判破裂';
       epilogue = '禁忌已被兩度觸碰，對方不再聽你多說半句。';
     } else if (score >= 3 && caughtTrap) {
-      kind = 'perfect';
+      kind = 'win';
       title = '提前收官';
       subtitle = '勝局已定';
       epilogue =
         '話音雖止，但對手早已鬆動，暗門也已封牢。無須多費唇舌，這場談判已經塵埃落定。';
     } else if (score >= 3) {
-      kind = 'narrow';
+      kind = 'pyrrhic';
       title = '提前離席';
-      subtitle = '留有伏筆';
+      subtitle = '中了暗門';
       epilogue =
         '你感覺到對方已經動搖，卻未能把最後那道字面縫隙完全封死便選擇轉身離開。';
     }
 
+    setIsNewRecord(false);
     setEnding({
       kind,
       title,
@@ -285,8 +459,11 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       hiddenAgenda: sessionData?.hidden_agenda || '（本局因提前結束，未展開完整交鋒）',
       trapClause: sessionData?.trap_clause || '（本局因提前結束，尚未觸發完整暗門檢定）',
       finalScore: score,
+      linesUsed: completedTurns,
       caughtTrap,
       ruleBrokenCount,
+      wasRuleBroken,
+      isEarlyExit: true,
     });
     setView('ending');
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -335,6 +512,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           userMessage,
           session: sessionData
             ? {
+                variantId: sessionData.variantId,
                 player_ammo: sessionData.player_ammo,
                 hidden_agenda: sessionData.hidden_agenda,
                 trap_clause: sessionData.trap_clause,
@@ -373,13 +551,13 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
         },
       ];
 
-      // Insert Turn 3 twist stage cue generated dynamically (or score-branched fallback).
+      // Insert Turn 3 twist stage cue generated dynamically (or variant score-branched fallback).
       if (!data.isFinished && currentTurn === 2) {
         const twistText =
           data.turn_twist ||
           (data.nextScore >= 2
-            ? activeStory.turn3_twist_swayed
-            : activeStory.turn3_twist);
+            ? sessionData?.turn3_twist_swayed || activeStory.turn3_twist_swayed
+            : sessionData?.turn3_twist || activeStory.turn3_twist);
         if (twistText) {
           nextEntries.push({
             id: `${activeStory.id}-twist-turn3`,
@@ -410,6 +588,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           delta: data.delta,
           ruleBroken: data.rule_broken,
           caughtTrap: data.caught_trap,
+          note: data.note || '',
           marginNote: data.margin_note,
         },
       ]);
@@ -420,6 +599,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       setMood(data.mood);
       setHasOpponentMood(true);
       if (data.ending) {
+        persistOutcome(activeStory.id, data.ending);
         setEnding(data.ending);
       } else {
         setTimeout(() => {
@@ -507,6 +687,8 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                   <ul className="divide-y divide-rule">
                     {stories.map((story) => {
                       const isSelected = story.id === selectedStory.id;
+                      const bestLines = bestLinesMap[story.id];
+                      const unlocked = unlockedEndingsMap[story.id] ?? [];
                       return (
                         <li key={story.id}>
                           <button
@@ -537,19 +719,44 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                             <span className="font-kai shrink-0 text-sm tracking-widest">
                               {story.order}
                             </span>
-                            <span className="flex-1">
-                              <span
-                                className={`block font-kai text-xl tracking-wide ${
-                                  isSelected
-                                    ? 'text-ink'
-                                    : 'text-muted group-hover:text-ink'
-                                }`}
-                              >
-                                {story.title}
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                                <span
+                                  className={`font-kai text-xl tracking-wide ${
+                                    isSelected
+                                      ? 'text-ink'
+                                      : 'text-muted group-hover:text-ink'
+                                  }`}
+                                >
+                                  {story.title}
+                                </span>
+                                <span
+                                  className="inline-flex shrink-0 items-center gap-1.5"
+                                  aria-hidden="true"
+                                >
+                                  {ENDING_ORDER.map((kind) => {
+                                    const isUnlocked = unlocked.includes(kind);
+                                    return (
+                                      <span
+                                        key={kind}
+                                        className={`h-[6px] w-[6px] rounded-full border ${
+                                          isUnlocked
+                                            ? 'border-ink bg-ink'
+                                            : 'border-[#c4c4bd] bg-transparent'
+                                        }`}
+                                      />
+                                    );
+                                  })}
+                                </span>
                               </span>
                               <span className="mt-1 block text-xs tracking-widest text-muted">
                                 {story.place}・{story.opponent_name}
                               </span>
+                              {typeof bestLines === 'number' && (
+                                <span className="mt-1 block text-xs tracking-widest text-muted">
+                                  最短：{bestLines} 句
+                                </span>
+                              )}
                             </span>
                           </button>
                         </li>
@@ -919,11 +1126,22 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
               </p>
               <h1
                 className={`headline-balance font-kai text-4xl tracking-[0.12em] sm:text-5xl ${
-                  ending.kind === 'broken' ? 'text-ochre' : 'text-ink'
+                  ending.wasRuleBroken ? 'text-ochre' : 'text-ink'
                 }`}
               >
                 {ending.title}
               </h1>
+              {(ending.kind === 'win' || ending.kind === 'pyrrhic') &&
+                !ending.isEarlyExit && (
+                  <p className="flex flex-wrap items-center gap-2.5 pt-1 text-sm tracking-wider text-muted">
+                    <span>用 {ending.linesUsed} 句動搖了他</span>
+                    {isNewRecord && (
+                      <span className="border border-ochre px-1.5 py-0.5 text-[11px] tracking-[0.16em] text-ochre">
+                        新紀錄
+                      </span>
+                    )}
+                  </p>
+                )}
               <p className="reading-prose pt-4 font-kai text-[1.1875rem] leading-[1.95] text-ink">
                 {ending.epilogue}
               </p>
@@ -960,7 +1178,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
             {evaluationsWithTags.length > 0 && (
               <section className="mt-12">
                 <h2 className="font-kai text-2xl tracking-wider text-ink">
-                  逐句批註
+                  剛才的對話回顧
                 </h2>
                 <ol className="mt-6 divide-y divide-rule border-t border-rule">
                   {evaluationsWithTags.map(({ item, trapLabel }) => (
@@ -987,9 +1205,16 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                           </span>
                         </div>
                       </div>
-                      <p className="reading-prose mt-3 text-base leading-relaxed text-ink">
-                        你：「{item.userMessage}」
-                      </p>
+                      <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                        <p className="reading-prose text-base leading-relaxed text-ink">
+                          你：「{item.userMessage}」
+                        </p>
+                        {item.note && (
+                          <span className="text-xs tracking-wide text-muted">
+                            {item.note}
+                          </span>
+                        )}
+                      </div>
                       {item.action && (
                         <p className="reading-prose mt-2 text-sm leading-relaxed text-muted">
                           （{item.action}）
@@ -1015,6 +1240,26 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                   className="ink-button"
                 >
                   重演這一幕
+                </button>
+                <button
+                  type="button"
+                  onClick={copyShareResult}
+                  className="inline-flex items-center gap-1.5 text-sm text-muted underline decoration-rule underline-offset-4 transition-colors hover:text-ink hover:decoration-ink"
+                >
+                  {copiedShare ? (
+                    <Check
+                      className="h-3.5 w-3.5"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Copy
+                      className="h-3.5 w-3.5"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{copiedShare ? '已複製' : '複製結果'}</span>
                 </button>
                 <button
                   type="button"
