@@ -129,11 +129,16 @@ export async function POST(req: NextRequest) {
       ruleBrokenCount: nextRuleBrokenCount,
     });
 
-    // Ensure Turn 3 twist always aligns with actual mood/score if the LLM leaves it blank.
+    // Ensure Turn 3 twist always aligns with actual mood/score and never echoes the unswayed static line when already swayed.
+    const rawTwist = output.turn_twist;
+    const echoedUnswayed = nextScore >= 2 && rawTwist === story.turn3_twist;
     const turnTwist =
       !ending && turn === 2
-        ? output.turn_twist ||
-          (nextScore >= 2 ? story.turn3_twist_swayed : story.turn3_twist)
+        ? !rawTwist || echoedUnswayed
+          ? nextScore >= 2
+            ? story.turn3_twist_swayed
+            : story.turn3_twist
+          : rawTwist
         : '';
 
     console.info(
