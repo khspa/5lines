@@ -118,7 +118,7 @@ const TURN_RESPONSE_SCHEMA = {
     note: {
       type: Type.STRING,
       description:
-        '12 字以內的極短對手內心批註（無句號，例如「這句鬆了半寸」「他開始防備了」「差點踩中暗門」「剛好避開忌諱」）',
+        '12 字以內的純對手內心感受（無句號；嚴禁「玩家」「觸發」「反轉結局」等系統詞與「眞」等異體字，例如「他沒想到你會留下」「防線鬆了半寸」）',
     },
     margin_note: {
       type: Type.STRING,
@@ -485,7 +485,8 @@ ${twistRule}
 - action：1 句簡短動作或神態旁白（用第二人稱「你」指代主角，不可寫「玩家」；例如：他目光在封口停了一瞬，手指緩緩鬆開）。不要加括號或引號；不需要時可留空字串 ""。
 - line：僅輸出引號「」內的純台詞（2 至 3 句簡練對白），嚴禁將動作或表情旁白寫進 line。${isCantonese ? '本句必須用自然地道香港廣東話口語寫成。' : '本句必須用純繁體中文書面語寫成。'}
 - mood：嚴格 4 字以內。
-- note：12 字以內的極短對手內心批註（無句號，須像旁白低語，嚴禁「觸發」「條件」「反轉」「執念」「玩家」「分數」等系統詞；例如「這句鬆了半寸」「他開始防備了」「差點踩中暗門」「剛好避開忌諱」「他沒想到你會留下」）。
+- note：12 字以內的純對手內心感受（無句號；嚴禁「玩家」「觸發」「反轉結局」「反轉」「條件」「暗門」「執念」「分數」等系統字眼；例如「他沒想到你會留下」「防線鬆了半寸」「語氣微微一頓」「他開始防備了」）。
+- 用字規範：一律使用標準臺灣／香港繁體字形，嚴禁輸出「眞」「爲」「裏」「衆」「説」等舊字形或異體字（須寫作「真」「為」「裡」「眾」「說」）。
 - margin_note：給終局復盤看的 1 句幕後批註（35 字內）。
 
 嚴格回傳純 JSON（禁止 markdown 圍欄）：
@@ -530,19 +531,41 @@ function clampDelta(value: unknown, ruleBroken: boolean): -1 | 0 | 1 | 2 {
   return 0;
 }
 
-function cleanActionText(text: string): string {
+function normalizeTraditionalVariants(text: string): string {
   return text
-    .trim()
-    .replace(/^[（(「『"']+|[）)」』"']+$/g, '')
-    .trim()
-    .slice(0, 120);
+    .replace(/眞/g, '真')
+    .replace(/爲/g, '為')
+    .replace(/衆/g, '眾')
+    .replace(/裏/g, '裡')
+    .replace(/説/g, '說')
+    .replace(/啓/g, '啟');
+}
+
+function cleanActionText(text: string): string {
+  return normalizeTraditionalVariants(
+    text
+      .trim()
+      .replace(/^[（(「『"']+|[）)」』"']+$/g, '')
+      .trim()
+      .slice(0, 120)
+  );
 }
 
 function ensureQuotes(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return '「……你打算就這樣把這一句浪費掉？」';
-  if (trimmed.includes('「') && trimmed.includes('」')) return trimmed;
-  return `「${trimmed.replace(/^[「『"']+|[」』"']+$/g, '')}」`;
+  let inner = normalizeTraditionalVariants(text.trim());
+  if (!inner) return '「……你打算就這樣把這一句浪費掉？」';
+  // Strip any repeated/nested leading and trailing quotation marks so we never render 「「……」」.
+  while (/^[「『"']/.test(inner) && /[」』"']$/.test(inner)) {
+    const next = inner
+      .replace(/^[「『"']+/, '')
+      .replace(/[」』"']+$/, '')
+      .trim();
+    if (next === inner) break;
+    inner = next;
+  }
+  inner = inner.replace(/^「+/, '').replace(/」+$/, '').trim();
+  if (!inner) return '「……你打算就這樣把這一句浪費掉？」';
+  return `「${inner}」`;
 }
 
 function splitEmbeddedActionAndLine(
@@ -563,10 +586,12 @@ function splitEmbeddedActionAndLine(
 }
 
 function trimMood(text: string): string {
-  const cleaned = text
-    .trim()
-    .replace(/[。，、！？」』「『\s]+/g, '')
-    .slice(0, 4);
+  const cleaned = normalizeTraditionalVariants(
+    text
+      .trim()
+      .replace(/[。，、！？」』「『\s]+/g, '')
+      .slice(0, 4)
+  );
   return cleaned || '神色未變';
 }
 
@@ -599,6 +624,9 @@ function parseJsonObject(rawText: string): Record<string, unknown> | null {
   }
 }
 
+const NOTE_META_WORD_REGEX =
+  /玩家|觸發|反轉結局|反轉|條件|執念|分數|暗門|系統|紅線|評分/;
+
 function trimShortNote(
   raw: unknown,
   ruleBroken: boolean,
@@ -607,18 +635,22 @@ function trimShortNote(
   delta: -1 | 0 | 1 | 2
 ): string {
   if (typeof raw === 'string') {
-    const cleaned = raw
-      .trim()
-      .replace(/^[「『（("']+|[」』）)"'。！!；;]+$/g, '')
-      .trim();
-    if (cleaned) return cleaned.slice(0, 12);
+    const cleaned = normalizeTraditionalVariants(
+      raw
+        .trim()
+        .replace(/^[「『（("']+|[」』）)"'。！!；;]+$/g, '')
+        .trim()
+    );
+    if (cleaned && cleaned.length <= 12 && !NOTE_META_WORD_REGEX.test(cleaned)) {
+      return cleaned;
+    }
   }
-  if (ruleBroken) return '踩中了忌諱';
-  if (invertTriggered) return '他徹底愣住了';
-  if (caughtTrap) return '剛好封住暗門';
-  if (delta >= 2) return '這句鬆了半寸';
-  if (delta === 1) return '防線微微晃動';
-  if (delta === 0) return '話沒打到要害';
+  if (ruleBroken) return '他驟然冷下臉來';
+  if (invertTriggered) return '他沒想到你會留下';
+  if (caughtTrap) return '他眼神微頓了一瞬';
+  if (delta >= 2) return '防線鬆了半寸';
+  if (delta === 1) return '語氣微微放軟';
+  if (delta === 0) return '神色依舊不動';
   return '他開始防備了';
 }
 
@@ -653,7 +685,7 @@ function parseJudgeJson(rawText: string): RawJudgeOutput | null {
   );
   const marginNote =
     typeof candidate.margin_note === 'string' && candidate.margin_note.trim()
-      ? candidate.margin_note.trim().slice(0, 80)
+      ? normalizeTraditionalVariants(candidate.margin_note.trim()).slice(0, 80)
       : ruleBroken
         ? '這句話踩中了劇本明示的絕對紅線。'
         : invertTriggered

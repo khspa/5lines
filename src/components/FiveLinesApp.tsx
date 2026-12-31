@@ -89,7 +89,22 @@ function formatPublicStatsLine(stats?: StoryPublicStats): string | null {
   if (stats.winRate > 0 && stats.avgLines !== null) {
     return `${stats.plays} 人排練過・成功率 ${stats.winRate}%・平均 ${stats.avgLines} 句`;
   }
-  return `${stats.plays} 人排練過・暫未有人鬆口`;
+  return `${stats.plays} 人排練過・暫未有人令對方動搖`;
+}
+
+function formatDialogueLine(text: string): string {
+  let inner = text.trim();
+  if (!inner) return '';
+  while (/^[「『]/.test(inner) && /[」』]$/.test(inner)) {
+    const next = inner
+      .replace(/^[「『]+/, '')
+      .replace(/[」』]+$/, '')
+      .trim();
+    if (next === inner) break;
+    inner = next;
+  }
+  inner = inner.replace(/^「+/, '').replace(/」+$/, '').trim();
+  return inner ? `「${inner}」` : text.trim();
 }
 
 type ViewMode = 'lobby' | 'initializing' | 'dialogue' | 'ending';
@@ -1036,7 +1051,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                           </p>
                         )}
                         <p className="reading-prose font-kai text-[1.1875rem] leading-[1.95] text-ink sm:text-[1.25rem]">
-                          {entry.text}
+                          {formatDialogueLine(entry.text)}
                         </p>
                       </section>
                     );
@@ -1356,7 +1371,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                         </p>
                       )}
                       <p className="reading-prose mt-1.5 font-kai text-base leading-relaxed text-muted">
-                        {activeStory.opponent_name}：{item.line}
+                        {activeStory.opponent_name}：{formatDialogueLine(item.line)}
                       </p>
                       <p className="reading-prose mt-3 border-l border-rule pl-3 text-sm leading-relaxed text-muted">
                         批註：{item.marginNote}

@@ -1,5 +1,35 @@
-import { isStoryId } from './stories';
-import type { EndingKind, StoryId, StoryPublicStats } from './types';
+import { isStoryId, STORIES } from './stories';
+import type {
+  EndingKind,
+  StoryCategory,
+  StoryId,
+  StoryPublicStats,
+} from './types';
+
+export interface AdminStatsRow {
+  storyId: StoryId;
+  title: string;
+  category: StoryCategory;
+  plays: number;
+  wins: number;
+  pyrrhic: number;
+  inverts: number;
+  fails: number;
+  winRate: number | null;
+  avgLines: number | null;
+}
+
+export interface AdminStatsPayload {
+  configured: boolean;
+  totals: {
+    plays: number;
+    successes: number;
+    inverts: number;
+    winRate: number | null;
+    avgLines: number | null;
+  };
+  rows: AdminStatsRow[];
+}
 
 const COLLECTION = 'sway_stats';
 const METADATA_BASE = 'http://metadata.google.internal/computeMetadata/v1';
@@ -108,12 +138,27 @@ function parseFirestoreInt(
   return 0;
 }
 
-export async function readAllPublicStats(): Promise<
-  Partial<Record<StoryId, StoryPublicStats>>
-> {
+type RawStatsDocMap = Partial<
+  Record<
+    StoryId,
+    {
+      plays: number;
+      wins: number;
+      pyrrhic: number;
+      inverts: number;
+      fails: number;
+      totalWinLines: number;
+    }
+  >
+>;
+
+async function readRawStatsDocuments(): Promise<{
+  configured: boolean;
+  docs: RawStatsDocMap;
+}> {
   const projectId = await resolveProjectId();
   const token = await resolveAccessToken();
-  if (!projectId || !token) return {};
+  if (!projectId || !token) return { configured: false, docs: {} };
 
   const db = encodeURIComponent(getDatabaseId());
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${db}/documents/${COLLECTION}?pageSize=50`;
@@ -124,10 +169,10 @@ export async function readAllPublicStats(): Promise<
       cache: 'no-store',
     });
 
-    if (res.status === 404) return {};
+    if (res.status === 404) return { configured: true, docs: {} };
     if (!res.ok) {
       console.warn(`[/api/stats] Firestore read HTTP ${res.status}`);
-      return {};
+      return { configured: false, docs: {} };
     }
 
     const body = (await res.json()) as {
@@ -137,30 +182,109 @@ export async function readAllPublicStats(): Promise<
       }>;
     };
 
-    const result: Partial<Record<StoryId, StoryPublicStats>> = {};
+    const docs: RawStatsDocMap = {};
     for (const doc of body.documents ?? []) {
       const docId = doc.name?.split('/').pop();
       if (!isStoryId(docId)) continue;
-      const plays = parseFirestoreInt(doc.fields, 'plays');
-      if (plays < 1) continue;
-      const wins = parseFirestoreInt(doc.fields, 'wins');
-      const pyrrhic = parseFirestoreInt(doc.fields, 'pyrrhic');
-      const totalWinLines = parseFirestoreInt(doc.fields, 'totalWinLines');
-      const successes = wins + pyrrhic;
-      const winRate = Math.min(100, Math.round((successes / plays) * 100));
-      const avgLines =
-        successes > 0 ? Math.round((totalWinLines / successes) * 10) / 10 : null;
-
-      result[docId] = { plays, winRate, avgLines };
+      docs[docId] = {
+        plays: parseFirestoreInt(doc.fields, 'plays'),
+        wins: parseFirestoreInt(doc.fields, 'wins'),
+        pyrrhic: parseFirestoreInt(doc.fields, 'pyrrhic'),
+        inverts: parseFirestoreInt(doc.fields, 'inverts'),
+        fails: parseFirestoreInt(doc.fields, 'fails'),
+        totalWinLines: parseFirestoreInt(doc.fields, 'totalWinLines'),
+      };
     }
 
-    return result;
+    return { configured: true, docs };
   } catch (err) {
     console.warn(
       `[/api/stats] Firestore read skipped: ${err instanceof Error ? err.message : String(err)}`
     );
-    return {};
+    return { configured: false, docs: {} };
   }
+}
+
+export async function readAllPublicStats(): Promise<
+  Partial<Record<StoryId, StoryPublicStats>>
+> {
+  const { docs } = await readRawStatsDocuments();
+  const result: Partial<Record<StoryId, StoryPublicStats>> = {};
+
+  for (const [id, entry] of Object.entries(docs) as Array<
+    [StoryId, NonNullable<RawStatsDocMap[StoryId]>]
+  >) {
+    if (entry.plays < 1) continue;
+    const successes = entry.wins + entry.pyrrhic;
+    const winRate = Math.min(100, Math.round((successes / entry.plays) * 100));
+    const avgLines =
+      successes > 0
+        ? Math.round((entry.totalWinLines / successes) * 10) / 10
+        : null;
+    result[id] = { plays: entry.plays, winRate, avgLines };
+  }
+
+  return result;
+}
+
+export async function readAllAdminStats(): Promise<AdminStatsPayload> {
+  const { configured, docs } = await readRawStatsDocuments();
+  let totalPlays = 0;
+  let totalWins = 0;
+  let totalPyrrhic = 0;
+  let totalInverts = 0;
+  let totalWinLines = 0;
+
+  const rows: AdminStatsRow[] = STORIES.map((story) => {
+    const entry = docs[story.id];
+    const plays = entry?.plays ?? 0;
+    const wins = entry?.wins ?? 0;
+    const pyrrhic = entry?.pyrrhic ?? 0;
+    const inverts = entry?.inverts ?? 0;
+    const fails = entry?.fails ?? 0;
+    const winLines = entry?.totalWinLines ?? 0;
+    const successes = wins + pyrrhic;
+
+    totalPlays += plays;
+    totalWins += wins;
+    totalPyrrhic += pyrrhic;
+    totalInverts += inverts;
+    totalWinLines += winLines;
+
+    return {
+      storyId: story.id,
+      title: story.title,
+      category: story.category,
+      plays,
+      wins,
+      pyrrhic,
+      inverts,
+      fails,
+      winRate:
+        plays > 0 ? Math.min(100, Math.round((successes / plays) * 100)) : null,
+      avgLines:
+        successes > 0 ? Math.round((winLines / successes) * 10) / 10 : null,
+    };
+  });
+
+  const totalSuccesses = totalWins + totalPyrrhic;
+  return {
+    configured,
+    totals: {
+      plays: totalPlays,
+      successes: totalSuccesses,
+      inverts: totalInverts,
+      winRate:
+        totalPlays > 0
+          ? Math.min(100, Math.round((totalSuccesses / totalPlays) * 100))
+          : null,
+      avgLines:
+        totalSuccesses > 0
+          ? Math.round((totalWinLines / totalSuccesses) * 10) / 10
+          : null,
+    },
+    rows,
+  };
 }
 
 export async function recordStoryOutcome(params: {
