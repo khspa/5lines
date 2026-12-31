@@ -27,6 +27,7 @@ import type {
   TurnResponse,
 } from '@/lib/types';
 import { soundEngine, type SoundScene } from '@/lib/soundEngine';
+import AdminModal, { AdminIconButton } from './AdminModal';
 import EndingsDialog from './EndingsDialog';
 import FeedbackDialog, { FeedbackIconButton } from './FeedbackDialog';
 import InkBackgroundCanvas, { type InkScene } from './InkBackgroundCanvas';
@@ -144,6 +145,8 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   );
   const [endingsDialogStory, setEndingsDialogStory] =
     useState<PublicStoryDefinition | null>(null);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminAuthed, setAdminAuthed] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
 
   // Anonymous collective stats loaded from /api/stats (never fabricated)
@@ -309,6 +312,22 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   function openPromptSubmit() {
     setFeedbackMode('prompt');
     setFeedbackOpen(true);
+  }
+
+  function resetLocalProgress() {
+    try {
+      for (const s of stories) {
+        window.localStorage.removeItem(`sway_best_lines_${s.id}`);
+        window.localStorage.removeItem(`sway_endings_${s.id}`);
+        window.localStorage.removeItem(`sway_last_variant_${s.id}`);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+    setBestLinesMap({});
+    setUnlockedEndingsMap({});
+    setLastVariantMap({});
+    setIsNewRecord(false);
   }
 
   function persistOutcome(storyId: StoryId, outcome: EndingReveal) {
@@ -727,7 +746,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       type="button"
       onClick={toggleSound}
       aria-pressed={soundEnabled}
-      className="inline-flex shrink-0 items-center gap-1.5 text-xs tracking-wider text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink sm:text-sm"
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tracking-wider text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink sm:text-sm"
     >
       {soundEnabled ? (
         <Volume2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
@@ -739,9 +758,13 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   );
 
   const RightControls = (
-    <div className="flex shrink-0 items-center gap-3">
+    <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
       {SoundToggleButton}
       <FeedbackIconButton onClick={openFeedback} />
+      <AdminIconButton
+        authenticated={adminAuthed}
+        onClick={() => setAdminOpen(true)}
+      />
     </div>
   );
 
@@ -948,18 +971,21 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                     開始這一段對話
                   </button>
                   <span className="text-xs tracking-widest text-muted">
-                    每局重新開局・雙擊題目亦可直接進入
+                    每局重新開局
+                    <span className="hidden lg:inline">
+                      ・雙擊題目亦可直接進入
+                    </span>
                   </span>
                 </div>
               </article>
             </div>
 
-            <footer className="mt-14 flex items-center justify-between border-t border-rule pt-6 text-xs text-muted">
+            <footer className="mt-14 flex flex-col items-start gap-3 border-t border-rule pt-6 text-xs leading-relaxed text-muted sm:flex-row sm:items-center sm:justify-between sm:gap-6">
               <span>預設繁體中文書面語；輸入廣東話時對方會自動轉為口語回應。</span>
               <button
                 type="button"
                 onClick={openFeedback}
-                className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
               >
                 <MessageSquare
                   className="h-3.5 w-3.5"
@@ -984,11 +1010,11 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
           <div className="flex min-h-[100dvh] flex-col">
             {/* Minimal top bar: back, title, sound toggle ONLY */}
             <header className="sticky top-0 z-20 border-b border-rule bg-paper">
-              <div className="mx-auto flex max-w-[44rem] items-center justify-between gap-4 px-5 py-4 sm:px-8">
+              <div className="mx-auto flex max-w-[44rem] items-center justify-between gap-3 px-4 py-4 sm:gap-4 sm:px-8">
                 <button
                   type="button"
                   onClick={backToLobby}
-                  className="inline-flex shrink-0 items-center gap-1.5 text-sm text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
                 >
                   <ArrowLeft
                     className="h-4 w-4"
@@ -1241,11 +1267,11 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
 
         {view === 'ending' && ending && (
           <main className="mx-auto max-w-[44rem] px-5 py-12 sm:px-8 sm:py-16">
-            <div className="flex items-center justify-between border-b border-rule pb-5 text-sm">
+            <div className="flex items-center justify-between gap-3 border-b border-rule pb-5 text-sm">
               <button
                 type="button"
                 onClick={backToLobby}
-                className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-ink"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted transition-colors hover:text-ink"
               >
                 <ArrowLeft
                   className="h-4 w-4"
@@ -1254,7 +1280,9 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                 />
                 <span>回大廳</span>
               </button>
-              <span className="font-kai text-muted">{activeStory.title}</span>
+              <span className="min-w-0 truncate font-kai text-muted">
+                {activeStory.title}
+              </span>
               {RightControls}
             </div>
 
@@ -1423,7 +1451,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
               <button
                 type="button"
                 onClick={openFeedback}
-                className="inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-ink"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted transition-colors hover:text-ink"
               >
                 <MessageSquare
                   className="h-3.5 w-3.5"
@@ -1454,6 +1482,26 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
             endingsDialogStory ? bestLinesMap[endingsDialogStory.id] : undefined
           }
           onClose={() => setEndingsDialogStory(null)}
+        />
+
+        <AdminModal
+          open={adminOpen}
+          authenticated={adminAuthed}
+          onAuthChange={setAdminAuthed}
+          liveDebug={{
+            inSession: view === 'dialogue' || view === 'ending',
+            storyTitle: activeStory.title,
+            variantId: sessionData?.variantId,
+            completedTurns,
+            score,
+            caughtTrap,
+            ruleBrokenCount,
+            mood,
+            hiddenAgenda: sessionData?.hidden_agenda || '',
+            trapClause: sessionData?.trap_clause || '',
+          }}
+          onResetLocalProgress={resetLocalProgress}
+          onClose={() => setAdminOpen(false)}
         />
       </div>
     </div>

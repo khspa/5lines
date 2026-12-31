@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { AdminStatsPayload } from '@/lib/statsStore';
+import type { StoryId } from '@/lib/types';
+import type { AdminVariantStory } from './AdminModal';
 
 interface AdminDashboardProps {
   initialAuthenticated: boolean;
@@ -26,9 +28,16 @@ export default function AdminDashboard({
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
 
+  const [tab, setTab] = useState<'stats' | 'variants'>('stats');
   const [stats, setStats] = useState<AdminStatsPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+
+  const [variantStories, setVariantStories] = useState<
+    AdminVariantStory[] | null
+  >(null);
+  const [variantsLoading, setVariantsLoading] = useState(false);
+  const [selectedStoryId, setSelectedStoryId] = useState<StoryId>('ferry');
 
   const loadStats = useCallback(async () => {
     setLoading(true);
@@ -53,11 +62,36 @@ export default function AdminDashboard({
     }
   }, []);
 
+  const loadVariants = useCallback(async () => {
+    setVariantsLoading(true);
+    try {
+      const res = await fetch('/api/admin/variants', { cache: 'no-store' });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setVariantStories(null);
+        return;
+      }
+      if (!res.ok) return;
+      const payload = (await res.json()) as { stories: AdminVariantStory[] };
+      setVariantStories(payload.stories);
+    } catch {
+      // Ignore transient error.
+    } finally {
+      setVariantsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (authenticated) {
       void loadStats();
     }
   }, [authenticated, loadStats]);
+
+  useEffect(() => {
+    if (authenticated && tab === 'variants' && !variantStories && !variantsLoading) {
+      void loadVariants();
+    }
+  }, [authenticated, tab, variantStories, variantsLoading, loadVariants]);
 
   async function handleLogin(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -97,6 +131,8 @@ export default function AdminDashboard({
     }
     setAuthenticated(false);
     setStats(null);
+    setVariantStories(null);
+    setTab('stats');
     setPassword('');
     setLoginError('');
   }
@@ -196,11 +232,40 @@ export default function AdminDashboard({
         </div>
       </header>
 
-      {loadError && (
-        <p role="alert" className="mt-6 text-sm text-ochre">
-          {loadError}
-        </p>
-      )}
+      <div className="mt-6 flex items-center gap-6 border-b border-rule" role="tablist" aria-label="後台項目">
+        {(
+          [
+            { id: 'stats', label: '數據' },
+            { id: 'variants', label: '劇本真相' },
+          ] as const
+        ).map((item) => {
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(item.id)}
+              className={`whitespace-nowrap border-b-2 pb-3 text-sm tracking-wider transition-colors ${
+                active
+                  ? 'border-ink text-ink'
+                  : 'border-transparent text-muted hover:text-ink'
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'stats' && (
+        <>
+          {loadError && (
+            <p role="alert" className="mt-6 text-sm text-ochre">
+              {loadError}
+            </p>
+          )}
 
       {stats && !stats.configured && (
         <p className="mt-8 border border-rule px-5 py-4 text-sm leading-relaxed text-muted">
@@ -306,6 +371,85 @@ export default function AdminDashboard({
           </p>
         )}
       </section>
+        </>
+      )}
+
+      {tab === 'variants' && (
+        <section aria-label="劇本真相與變體" className="mt-8 space-y-6">
+          {variantsLoading && !variantStories && (
+            <p className="text-xs text-muted">讀取劇本設定中……</p>
+          )}
+          {variantStories && (() => {
+            const activeStory =
+              variantStories.find((s) => s.id === selectedStoryId) ??
+              variantStories[0];
+            return (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {variantStories.map((s) => {
+                    const active = activeStory?.id === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setSelectedStoryId(s.id)}
+                        className={`border px-3 py-1.5 text-xs transition-colors ${
+                          active
+                            ? 'border-ink bg-ink text-paper'
+                            : 'border-rule bg-transparent text-muted hover:border-ink hover:text-ink'
+                        }`}
+                      >
+                        {s.title}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeStory && (
+                  <div className="space-y-4">
+                    <div className="border-y border-rule py-4 text-sm leading-relaxed text-muted">
+                      <p>
+                        <span className="text-ochre">紅線：</span>
+                        {activeStory.redline}
+                      </p>
+                      <p className="mt-2">
+                        <span className="text-ink">反轉條件：</span>
+                        {activeStory.invert_hint}
+                      </p>
+                    </div>
+
+                    <div className="divide-y divide-rule">
+                      {activeStory.variants.map((v, idx) => (
+                        <div key={v.id} className="space-y-2 py-5 text-sm leading-relaxed">
+                          <p className="font-kai text-base text-ink">
+                            變體 {idx + 1}（{v.id}）
+                          </p>
+                          <p className="text-ink">
+                            <span className="text-muted">隱藏執念：</span>
+                            {v.hidden_agenda}
+                          </p>
+                          <p className="text-ochre">
+                            <span>文字暗門：</span>
+                            {v.trap_clause}
+                          </p>
+                          <p className="text-muted">
+                            <span>開場線索：</span>
+                            {v.opening_hint}
+                          </p>
+                          <p className="text-muted">
+                            <span>預設開場：</span>
+                            {v.opening_line}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
+        </section>
+      )}
     </main>
   );
 }
