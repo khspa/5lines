@@ -262,7 +262,7 @@ function buildInitPrompt(
 3. 第 3 條（談判規則／暗門線索）：用「你……」開頭，點出「本局文字暗門」所提醒的口頭約定陷阱、時間算法或對方忌諱的雷區。
 
 【嚴格禁忌】
-- 全部 3 條手牌一律使用第二人稱敘述（「你」指主角、「他」指對手），嚴禁寫成第一人稱「我能……／我手握……」推銷台詞。
+- 視角鐵律：player_ammo 是「給主角看的旁白備忘錄」，必須嚴格固定「主角＝你、對手（${story.opponent_name}）＝他」（例如：「你剛繳完……」「你注意到他……」「你明白……」）。嚴禁出現第一人稱「我」字，也嚴禁把「你」拿來指稱對手！
 - 嚴禁編造古法配方、失傳珍品、真空清酒、大師工藝、魔法道具或誇張奇幻設定，務必保持現代日常、細膩且有人情味。
 - 物理常理：放進口袋或隨身攜帶的物件必須合理（乾燥、常溫、未拆封的小物，或紙本收據、車票、鑰匙）；嚴禁寫「口袋裡放著熱飲／熱騰騰麵包／剛出爐熱食」，也不可讓未拆封包裝或收據憑空散發食物香氣。
 - 每條手牌 20–36 字，純繁體中文書面語，嚴禁粵語口語字。
@@ -366,6 +366,18 @@ export async function runDynamicSessionInit(params: {
         lastReason = `CANTONESE_DRIFT_${model}`;
         console.warn(
           `[/api/session/init] Opening line drifted to Cantonese for story=${story.id} model=${model}`
+        );
+        continue;
+      }
+
+      // Guard against narrator POV inversion (e.g. "你看到我剛繳完……" outside quotes).
+      const hasFirstPersonOutsideQuotes = ammo.some((card) =>
+        /我/.test(card.replace(/「[^」]*」/g, '').replace(/"[^"]*"/g, ''))
+      );
+      if (hasFirstPersonOutsideQuotes) {
+        lastReason = `POV_DRIFT_${model}`;
+        console.warn(
+          `[/api/session/init] Ammo drifted to first-person POV for story=${story.id} variant=${variant.id} model=${model}`
         );
         continue;
       }
