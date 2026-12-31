@@ -1,6 +1,6 @@
 'use client';
 
-export type SoundScene = 'lobby' | 'ferry' | 'phone' | 'bus' | 'off';
+export type SoundScene = 'lobby' | 'ferry' | 'phone' | 'bus' | 'borrow' | 'overtime' | 'off';
 
 const STORAGE_KEY = 'sway_sound_enabled';
 
@@ -339,6 +339,52 @@ class SwaySoundEngine {
       oscB.start(now);
       vent.start(now);
       sources.push(oscA, oscB, vent);
+    } else if (scene === 'borrow') {
+      // Gentle muted evening teahouse room tone.
+      const room = ctx.createBufferSource();
+      room.buffer = this.brownNoiseBuffer;
+      room.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 260;
+      filter.Q.value = 0.9;
+
+      const roomGain = ctx.createGain();
+      roomGain.gain.value = 0.03;
+      room.connect(filter);
+      filter.connect(roomGain);
+      roomGain.connect(gain);
+
+      gain.gain.setTargetAtTime(1.0, now, 0.65);
+      room.start(now);
+      sources.push(room);
+    } else if (scene === 'overtime') {
+      // Quiet late-evening office fluorescent hum + faint air conditioner bed.
+      const hum = ctx.createOscillator();
+      hum.type = 'sine';
+      hum.frequency.value = 100;
+      const humGain = ctx.createGain();
+      humGain.gain.value = 0.008;
+      hum.connect(humGain);
+      humGain.connect(gain);
+
+      const air = ctx.createBufferSource();
+      air.buffer = this.brownNoiseBuffer;
+      air.loop = true;
+      const airFilter = ctx.createBiquadFilter();
+      airFilter.type = 'lowpass';
+      airFilter.frequency.value = 180;
+      const airGain = ctx.createGain();
+      airGain.gain.value = 0.025;
+      air.connect(airFilter);
+      airFilter.connect(airGain);
+      airGain.connect(gain);
+
+      gain.gain.setTargetAtTime(1.0, now, 0.65);
+      hum.start(now);
+      air.start(now);
+      sources.push(hum, air);
     }
 
     this.activeAmbient = { gain, sources };

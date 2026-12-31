@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 
-export type InkScene = 'lobby' | 'ferry' | 'phone' | 'bus';
+export type InkScene = 'lobby' | 'ferry' | 'phone' | 'bus' | 'borrow' | 'overtime';
 
 interface InkBackgroundCanvasProps {
   scene: InkScene;
@@ -446,6 +446,163 @@ export default function InkBackgroundCanvas({ scene }: InkBackgroundCanvasProps)
       ctx!.restore();
     }
 
+    function drawBorrow(dt: number, animate: boolean) {
+      ctx!.save();
+
+      // Faint rising tea-smoke curves hugging both outer edges.
+      const plumeCount = 6;
+      for (let i = 0; i < plumeCount; i += 1) {
+        const isLeft = i % 2 === 0;
+        const baseOffset = 0.06 + (Math.floor(i / 2) * 0.045);
+        const baseX = isLeft
+          ? Math.max(24, width * baseOffset)
+          : Math.min(width - 24, width * (1 - baseOffset));
+        const phase = i * 1.37;
+        const driftSpeed = 0.42 + (i % 3) * 0.14;
+        const alpha = 0.048 + (i % 3) * 0.012;
+
+        ctx!.strokeStyle = `rgba(20, 20, 20, ${alpha.toFixed(4)})`;
+        ctx!.lineWidth = 1.1;
+        ctx!.beginPath();
+
+        const steps = 28;
+        const startY = height * (0.94 - (i % 2) * 0.08);
+        const plumeHeight = height * (0.58 + (i % 3) * 0.12);
+        for (let s = 0; s <= steps; s += 1) {
+          const t = s / steps;
+          const y = startY - t * plumeHeight;
+          const sway =
+            Math.sin(t * 5.4 - elapsed * driftSpeed + phase) * (10 + t * 22) +
+            Math.cos(t * 2.6 - elapsed * (driftSpeed * 0.6) + phase) * 6;
+          const x = baseX + sway;
+          if (s === 0) ctx!.moveTo(x, y);
+          else ctx!.lineTo(x, y);
+        }
+        ctx!.stroke();
+      }
+
+      // Subtle circular tea-cup ripples expanding quietly along lower margins.
+      if (animate) {
+        nextRippleTimer -= dt;
+        if (nextRippleTimer <= 0 && oarRipples.length < 5) {
+          const isLeft = Math.random() < 0.5;
+          const x = isLeft
+            ? Math.max(36, width * (0.08 + Math.random() * 0.12))
+            : Math.min(width - 36, width * (0.8 + Math.random() * 0.12));
+          oarRipples.push({
+            x,
+            y: height * (0.55 + Math.random() * 0.3),
+            rx: 10,
+            maxRx: 68 + Math.random() * 44,
+            alpha: 0.075,
+            speed: 14 + Math.random() * 7,
+          });
+          nextRippleTimer = 2.6 + Math.random() * 2.4;
+        }
+      }
+
+      const nextRipples: OarRipple[] = [];
+      ctx!.lineWidth = 0.9;
+      for (const r of oarRipples) {
+        if (animate) {
+          r.rx += r.speed * dt;
+        }
+        const life = 1 - r.rx / r.maxRx;
+        if (life <= 0.02) continue;
+
+        const strokeAlpha = r.alpha * life;
+        ctx!.strokeStyle = `rgba(20, 20, 20, ${strokeAlpha.toFixed(4)})`;
+        ctx!.beginPath();
+        ctx!.arc(r.x, r.y, r.rx, 0, Math.PI * 2);
+        ctx!.stroke();
+
+        if (r.rx > 22) {
+          ctx!.strokeStyle = `rgba(20, 20, 20, ${(strokeAlpha * 0.45).toFixed(4)})`;
+          ctx!.beginPath();
+          ctx!.arc(r.x, r.y, r.rx * 0.62, 0, Math.PI * 2);
+          ctx!.stroke();
+        }
+        nextRipples.push(r);
+      }
+      oarRipples = nextRipples;
+
+      ctx!.restore();
+    }
+
+    function drawOvertime(_dt: number, animate: boolean) {
+      ctx!.save();
+
+      // Subtle desk-lamp diagonal light cone from the top-right corner.
+      const lampX = width * 0.92;
+      const lampY = -20;
+      const beamRadius = Math.max(width, height) * 0.68;
+      const grad = ctx!.createRadialGradient(
+        lampX,
+        lampY,
+        24,
+        lampX,
+        lampY,
+        beamRadius
+      );
+      grad.addColorStop(0, 'rgba(20, 20, 20, 0.065)');
+      grad.addColorStop(0.45, 'rgba(20, 20, 20, 0.022)');
+      grad.addColorStop(1, 'rgba(20, 20, 20, 0)');
+      ctx!.fillStyle = grad;
+      ctx!.beginPath();
+      ctx!.moveTo(lampX, lampY);
+      ctx!.lineTo(lampX - beamRadius * 0.92, height);
+      ctx!.lineTo(width + 40, height);
+      ctx!.closePath();
+      ctx!.fill();
+
+      // Ultra-slow sweeping clock-hand shadow lines anchored near top-left margin.
+      const clockX = Math.max(24, width * 0.08);
+      const clockY = height * 0.28;
+      const dialR = Math.min(200, Math.max(110, width * 0.16));
+
+      ctx!.strokeStyle = 'rgba(20, 20, 20, 0.045)';
+      ctx!.lineWidth = 1;
+      ctx!.beginPath();
+      ctx!.arc(clockX, clockY, dialR, 0, Math.PI * 2);
+      ctx!.stroke();
+
+      // Minimal 12-hour tick marks.
+      for (let i = 0; i < 12; i += 1) {
+        const ang = (i / 12) * Math.PI * 2;
+        const inner = dialR - (i % 3 === 0 ? 12 : 6);
+        ctx!.beginPath();
+        ctx!.moveTo(clockX + Math.cos(ang) * inner, clockY + Math.sin(ang) * inner);
+        ctx!.lineTo(clockX + Math.cos(ang) * dialR, clockY + Math.sin(ang) * dialR);
+        ctx!.stroke();
+      }
+
+      const slowElapsed = animate ? elapsed : 0;
+      const minuteAngle = -Math.PI * 0.5 + slowElapsed * 0.065;
+      const hourAngle = Math.PI * 0.35 + slowElapsed * 0.008;
+
+      ctx!.strokeStyle = 'rgba(20, 20, 20, 0.07)';
+      ctx!.lineWidth = 1.25;
+      ctx!.beginPath();
+      ctx!.moveTo(clockX, clockY);
+      ctx!.lineTo(
+        clockX + Math.cos(hourAngle) * (dialR * 0.62),
+        clockY + Math.sin(hourAngle) * (dialR * 0.62)
+      );
+      ctx!.stroke();
+
+      ctx!.strokeStyle = 'rgba(20, 20, 20, 0.055)';
+      ctx!.lineWidth = 0.9;
+      ctx!.beginPath();
+      ctx!.moveTo(clockX, clockY);
+      ctx!.lineTo(
+        clockX + Math.cos(minuteAngle) * (dialR * 1.15),
+        clockY + Math.sin(minuteAngle) * (dialR * 1.15)
+      );
+      ctx!.stroke();
+
+      ctx!.restore();
+    }
+
     function renderFrame(animate: boolean) {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
@@ -463,6 +620,10 @@ export default function InkBackgroundCanvas({ scene }: InkBackgroundCanvasProps)
         drawPhone(dt, animate);
       } else if (currentScene === 'bus') {
         drawBus(dt, animate);
+      } else if (currentScene === 'borrow') {
+        drawBorrow(dt, animate);
+      } else if (currentScene === 'overtime') {
+        drawOvertime(dt, animate);
       }
     }
 

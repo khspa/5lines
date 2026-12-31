@@ -1,6 +1,14 @@
-export type StoryId = 'ferry' | 'phone' | 'bus';
+export type StoryId = 'ferry' | 'phone' | 'bus' | 'borrow' | 'overtime';
+
+export type StoryCategory = 'story' | 'script';
 
 export type EndingKind = 'win' | 'pyrrhic' | 'invert' | 'fail';
+
+export interface StoryPublicStats {
+  plays: number;
+  winRate: number;
+  avgLines: number | null;
+}
 
 export interface StoryEndingCopy {
   title: string;
@@ -40,6 +48,7 @@ export interface SessionInitResponse extends SessionData {
 
 export interface StoryDefinition {
   id: StoryId;
+  category: StoryCategory;
   order: string;
   title: string;
   place: string;
@@ -57,6 +66,7 @@ export interface StoryDefinition {
 /** Public subset sent to the lobby/client (no hidden_agenda, trap_clause, or invert_hint). */
 export interface PublicStoryDefinition {
   id: StoryId;
+  category: StoryCategory;
   order: string;
   title: string;
   place: string;

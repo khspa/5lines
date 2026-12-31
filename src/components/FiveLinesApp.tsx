@@ -21,6 +21,7 @@ import type {
   SessionData,
   SessionInitResponse,
   StoryId,
+  StoryPublicStats,
   TranscriptEntry,
   TurnEvaluation,
   TurnResponse,
@@ -83,6 +84,14 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+function formatPublicStatsLine(stats?: StoryPublicStats): string | null {
+  if (!stats || stats.plays < 1) return null;
+  if (stats.winRate > 0 && stats.avgLines !== null) {
+    return `${stats.plays} 人排練過・成功率 ${stats.winRate}%・平均 ${stats.avgLines} 句`;
+  }
+  return `${stats.plays} 人排練過・暫未有人鬆口`;
+}
+
 type ViewMode = 'lobby' | 'initializing' | 'dialogue' | 'ending';
 
 function formatRemainingText(displayedTurns: number, isFinished: boolean): string {
@@ -109,14 +118,23 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const startButtonRef = useRef<HTMLButtonElement | null>(null);
   const initRequestRef = useRef(0);
+  const recordedRoundRef = useRef<number | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [view, setView] = useState<ViewMode>('lobby');
   const [selectedId, setSelectedId] = useState<StoryId>(stories[0].id);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackMode, setFeedbackMode] = useState<'feedback' | 'prompt'>(
+    'feedback'
+  );
   const [endingsDialogStory, setEndingsDialogStory] =
     useState<PublicStoryDefinition | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+
+  // Anonymous collective stats loaded from /api/stats (never fabricated)
+  const [statsMap, setStatsMap] = useState<
+    Partial<Record<StoryId, StoryPublicStats>>
+  >({});
 
   // Persisted replayability progress (loaded after mount for hydration safety)
   const [bestLinesMap, setBestLinesMap] = useState<
@@ -192,7 +210,22 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     });
   }, [evaluations]);
 
-  // Sync persisted sound preference, replayability progress, first-gesture unlock, and tab visibility.
+  async function fetchPublicStats() {
+    try {
+      const res = await fetch('/api/stats', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as Partial<
+        Record<StoryId, StoryPublicStats>
+      >;
+      if (data && typeof data === 'object') {
+        setStatsMap(data);
+      }
+    } catch {
+      // Gracefully hide stats when unavailable; never fabricate numbers.
+    }
+  }
+
+  // Sync persisted sound preference, replayability progress, collective stats, first-gesture unlock, and tab visibility.
   useEffect(() => {
     setSoundEnabled(soundEngine.isEnabled());
 
@@ -210,6 +243,8 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     setBestLinesMap(nextBest);
     setUnlockedEndingsMap(nextEndings);
     setLastVariantMap(nextLastVariant);
+
+    void fetchPublicStats();
 
     const handleFirstGesture = () => {
       soundEngine.unlock();
@@ -251,6 +286,16 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
     setSoundEnabled(next);
   }
 
+  function openFeedback() {
+    setFeedbackMode('feedback');
+    setFeedbackOpen(true);
+  }
+
+  function openPromptSubmit() {
+    setFeedbackMode('prompt');
+    setFeedbackOpen(true);
+  }
+
   function persistOutcome(storyId: StoryId, outcome: EndingReveal) {
     if (outcome.isEarlyExit) {
       setIsNewRecord(false);
@@ -281,6 +326,29 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
       }
     } else {
       setIsNewRecord(false);
+    }
+
+    // Fire anonymous collective stats increment exactly once per finished round.
+    const roundToken = initRequestRef.current;
+    if (
+      recordedRoundRef.current !== roundToken &&
+      outcome.linesUsed >= 1 &&
+      outcome.linesUsed <= TOTAL_TURNS
+    ) {
+      recordedRoundRef.current = roundToken;
+      void fetch('/api/stats/record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storyId,
+          outcome: outcome.kind,
+          linesUsed: outcome.linesUsed,
+        }),
+      })
+        .then((res) => (res.ok ? fetchPublicStats() : undefined))
+        .catch(() => {
+          // Ignore stats recording failures silently.
+        });
     }
   }
 
@@ -658,9 +726,100 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
   const RightControls = (
     <div className="flex shrink-0 items-center gap-3">
       {SoundToggleButton}
-      <FeedbackIconButton onClick={() => setFeedbackOpen(true)} />
+      <FeedbackIconButton onClick={openFeedback} />
     </div>
   );
+
+  const storyItems = stories.filter((s) => s.category === 'story');
+  const scriptItems = stories.filter((s) => s.category === 'script');
+  const selectedStatsLine = formatPublicStatsLine(statsMap[selectedStory.id]);
+
+  function renderLobbyItem(story: PublicStoryDefinition) {
+    const isSelected = story.id === selectedStory.id;
+    const bestLines = bestLinesMap[story.id];
+    const unlocked = unlockedEndingsMap[story.id] ?? [];
+    const statsLine = formatPublicStatsLine(statsMap[story.id]);
+    return (
+      <li
+        key={story.id}
+        className={`group flex items-start gap-2 border-l-2 pr-1 transition-colors ${
+          isSelected
+            ? 'border-ink'
+            : 'border-transparent hover:border-rule'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedId(story.id);
+            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+              window.requestAnimationFrame(() => {
+                startButtonRef.current?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'center',
+                });
+              });
+            }
+          }}
+          onDoubleClick={() => startStory(story)}
+          title="雙擊直接進入"
+          aria-current={isSelected ? 'true' : undefined}
+          className={`flex min-w-0 flex-1 items-baseline gap-4 py-4 pl-5 pr-1 text-start transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
+            isSelected ? 'text-ink' : 'text-muted hover:text-ink'
+          }`}
+        >
+          <span className="font-kai shrink-0 text-sm tracking-widest">
+            {story.order}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span
+              className={`block font-kai text-xl tracking-wide ${
+                isSelected ? 'text-ink' : 'text-muted group-hover:text-ink'
+              }`}
+            >
+              {story.title}
+            </span>
+            <span className="mt-1 block text-xs tracking-widest text-muted">
+              {story.place}・{story.opponent_name}
+            </span>
+            {statsLine && (
+              <span className="mt-1 block text-[12px] leading-snug tracking-wide text-muted">
+                {statsLine}
+              </span>
+            )}
+            {typeof bestLines === 'number' && (
+              <span className="mt-1 block text-xs tracking-widest text-muted">
+                最短：{bestLines} 句
+              </span>
+            )}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setEndingsDialogStory(story)}
+          aria-label={`查看「${story.title}」結局進度與觸發條件`}
+          title="查看結局紀錄"
+          className="mt-[18px] inline-flex shrink-0 items-center gap-1.5 px-2 py-2 transition-opacity hover:opacity-65 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+        >
+          {ENDING_ORDER.map((kind) => {
+            const isUnlocked = unlocked.includes(kind);
+            return (
+              <span
+                key={kind}
+                aria-hidden="true"
+                className={`h-[6px] w-[6px] rounded-full border ${
+                  isUnlocked
+                    ? 'border-ink bg-ink'
+                    : 'border-[#c4c4bd] bg-transparent'
+                }`}
+              />
+            );
+          })}
+        </button>
+      </li>
+    );
+  }
 
   return (
     <div className="relative min-h-[100dvh] bg-paper text-ink">
@@ -672,7 +831,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
             <div className="mb-8 flex justify-end">{RightControls}</div>
 
             <div className="grid flex-1 items-start gap-12 lg:grid-cols-12 lg:gap-16">
-              {/* Left 5 columns: Title and thin-line vertical story menu */}
+              {/* Left 5 columns: Title and thin-line grouped vertical menu */}
               <section className="flex flex-col lg:col-span-5 lg:sticky lg:top-16">
                 <div>
                   <h1 className="font-kai text-5xl tracking-[0.18em] text-ink sm:text-6xl">
@@ -683,111 +842,60 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                   </p>
                 </div>
 
-                <nav
-                  aria-label="選擇劇目"
-                  className="mt-12 border-t border-rule"
-                >
-                  <ul className="divide-y divide-rule">
-                    {stories.map((story) => {
-                      const isSelected = story.id === selectedStory.id;
-                      const bestLines = bestLinesMap[story.id];
-                      const unlocked = unlockedEndingsMap[story.id] ?? [];
-                      return (
-                        <li
-                          key={story.id}
-                          className={`group flex items-start gap-2 border-l-2 pr-1 transition-colors ${
-                            isSelected
-                              ? 'border-ink'
-                              : 'border-transparent hover:border-rule'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedId(story.id);
-                              if (
-                                typeof window !== 'undefined' &&
-                                window.innerWidth < 1024
-                              ) {
-                                window.requestAnimationFrame(() => {
-                                  startButtonRef.current?.scrollIntoView({
-                                    behavior: 'smooth',
-                                    block: 'center',
-                                  });
-                                });
-                              }
-                            }}
-                            onDoubleClick={() => startStory(story)}
-                            title="雙擊直接進入"
-                            aria-current={isSelected ? 'true' : undefined}
-                            className={`flex min-w-0 flex-1 items-baseline gap-4 py-5 pl-5 pr-1 text-start transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${
-                              isSelected
-                                ? 'text-ink'
-                                : 'text-muted hover:text-ink'
-                            }`}
-                          >
-                            <span className="font-kai shrink-0 text-sm tracking-widest">
-                              {story.order}
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span
-                                className={`block font-kai text-xl tracking-wide ${
-                                  isSelected
-                                    ? 'text-ink'
-                                    : 'text-muted group-hover:text-ink'
-                                }`}
-                              >
-                                {story.title}
-                              </span>
-                              <span className="mt-1 block text-xs tracking-widest text-muted">
-                                {story.place}・{story.opponent_name}
-                              </span>
-                              {typeof bestLines === 'number' && (
-                                <span className="mt-1 block text-xs tracking-widest text-muted">
-                                  最短：{bestLines} 句
-                                </span>
-                              )}
-                            </span>
-                          </button>
+                <nav aria-label="選擇題目" className="mt-10 space-y-8">
+                  <div>
+                    <h2 className="mb-2 text-xs tracking-[0.22em] text-muted">
+                      故事
+                    </h2>
+                    <ul className="divide-y divide-rule border-t border-rule">
+                      {storyItems.map(renderLobbyItem)}
+                    </ul>
+                  </div>
 
-                          <button
-                            type="button"
-                            onClick={() => setEndingsDialogStory(story)}
-                            aria-label={`查看「${story.title}」結局進度與觸發條件`}
-                            title="查看結局紀錄"
-                            className="mt-[22px] inline-flex shrink-0 items-center gap-1.5 px-2 py-2 transition-opacity hover:opacity-65 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
-                          >
-                            {ENDING_ORDER.map((kind) => {
-                              const isUnlocked = unlocked.includes(kind);
-                              return (
-                                <span
-                                  key={kind}
-                                  aria-hidden="true"
-                                  className={`h-[6px] w-[6px] rounded-full border ${
-                                    isUnlocked
-                                      ? 'border-ink bg-ink'
-                                      : 'border-[#c4c4bd] bg-transparent'
-                                  }`}
-                                />
-                              );
-                            })}
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                  <div>
+                    <h2 className="mb-2 text-xs tracking-[0.22em] text-muted">
+                      話術
+                    </h2>
+                    <ul className="divide-y divide-rule border-t border-rule">
+                      {scriptItems.map(renderLobbyItem)}
+                    </ul>
+                  </div>
+
+                  <div className="border-t border-rule pt-5">
+                    <h2 className="text-xs tracking-[0.22em] text-muted">
+                      投稿
+                    </h2>
+                    <p className="mt-2 text-xs leading-relaxed text-muted">
+                      玩家投稿題目會陸續收錄於此。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={openPromptSubmit}
+                      className="mt-3 text-xs tracking-wider text-ink underline decoration-rule underline-offset-4 transition-colors hover:decoration-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+                    >
+                      提交你想練習的題目
+                    </button>
+                  </div>
                 </nav>
               </section>
 
               {/* Right 7 columns: Selected story focus */}
               <article className="border-t border-rule pt-8 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-14 lg:pt-2">
                 <p className="text-xs tracking-[0.2em] text-muted">
-                  第{selectedStory.order}幕・{selectedStory.place}・對手：{selectedStory.opponent_name}
+                  {selectedStory.category === 'script'
+                    ? `話術・${selectedStory.place}・對手：${selectedStory.opponent_name}`
+                    : `第${selectedStory.order}幕・${selectedStory.place}・對手：${selectedStory.opponent_name}`}
                 </p>
 
                 <h2 className="headline-balance mt-4 font-kai text-3xl tracking-wide text-ink sm:text-4xl">
                   {selectedStory.title}
                 </h2>
+
+                {selectedStatsLine && (
+                  <p className="mt-3 text-[12px] tracking-wide text-muted">
+                    {selectedStatsLine}
+                  </p>
+                )}
 
                 <p className="reading-prose mt-7 text-base leading-[1.9] text-muted">
                   {selectedStory.opening_stage}
@@ -796,7 +904,9 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                 <div className="mt-9 space-y-6 border-y border-rule py-7">
                   <div>
                     <h3 className="text-xs tracking-[0.18em] text-muted">
-                      此幕目的
+                      {selectedStory.category === 'script'
+                        ? '此題目的'
+                        : '此幕目的'}
                     </h3>
                     <p className="reading-prose mt-2 text-base leading-relaxed text-ink">
                       {selectedStory.goal}
@@ -823,7 +933,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
                     開始這一段對話
                   </button>
                   <span className="text-xs tracking-widest text-muted">
-                    每局重新開局・雙擊劇目亦可直接進入
+                    每局重新開局・雙擊題目亦可直接進入
                   </span>
                 </div>
               </article>
@@ -833,7 +943,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
               <span>預設繁體中文書面語；輸入廣東話時對方會自動轉為口語回應。</span>
               <button
                 type="button"
-                onClick={() => setFeedbackOpen(true)}
+                onClick={openFeedback}
                 className="inline-flex items-center gap-1.5 text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
               >
                 <MessageSquare
@@ -1160,6 +1270,18 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
               </p>
             </header>
 
+            {/* Minimal prompt submission entry */}
+            <div className="mt-8 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2 border-t border-rule pt-5 text-xs text-muted">
+              <span>你最近有哪一句話，最難說出口？</span>
+              <button
+                type="button"
+                onClick={openPromptSubmit}
+                className="text-ink underline decoration-rule underline-offset-4 transition-colors hover:decoration-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+              >
+                匿名提供題目
+              </button>
+            </div>
+
             {/* Truth dossier */}
             <section className="mt-12 space-y-6 border-y border-rule py-8">
               <div>
@@ -1285,7 +1407,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
 
               <button
                 type="button"
-                onClick={() => setFeedbackOpen(true)}
+                onClick={openFeedback}
                 className="inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-ink"
               >
                 <MessageSquare
@@ -1301,6 +1423,7 @@ export default function FiveLinesApp({ stories }: FiveLinesAppProps) {
 
         <FeedbackDialog
           open={feedbackOpen}
+          mode={feedbackMode}
           storyId={view === 'lobby' ? selectedStory.id : activeStory.id}
           onClose={() => setFeedbackOpen(false)}
         />

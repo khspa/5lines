@@ -39,16 +39,21 @@ export function FeedbackIconButton({
   );
 }
 
+const PROMPT_SUBJECT = '[可公開題目]';
+
 interface FeedbackDialogProps {
   open: boolean;
+  mode?: 'feedback' | 'prompt';
   storyId?: string;
   onClose: () => void;
 }
 
 export default function FeedbackDialog({
   open,
+  mode = 'feedback',
   onClose,
 }: FeedbackDialogProps) {
+  const isPromptMode = mode === 'prompt';
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const onCloseRef = useRef(onClose);
   const titleId = useId();
@@ -74,13 +79,16 @@ export default function FeedbackDialog({
     if (open) {
       setStatus('idle');
       setErrorText('');
+      if (isPromptMode) {
+        setSubject(PROMPT_SUBJECT);
+      }
       if (!dialog.open) {
         dialog.showModal();
       }
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [open]);
+  }, [open, isPromptMode]);
 
   // Fallback light-dismiss for browsers without <dialog closedby="any"> (e.g. Safari)
   useEffect(() => {
@@ -140,10 +148,12 @@ export default function FeedbackDialog({
       return;
     }
 
+    const finalSubject = isPromptMode ? PROMPT_SUBJECT : subject.trim();
+
     // Silent honeypot drop for bots.
     if (website.trim()) {
       setStatus('sent');
-      setSubject('');
+      setSubject(isPromptMode ? PROMPT_SUBJECT : '');
       setMessage('');
       setWebsite('');
       return;
@@ -162,7 +172,7 @@ export default function FeedbackDialog({
         },
         body: JSON.stringify({
           project: PROJECT_ID,
-          subject: subject.trim(),
+          subject: finalSubject,
           message: trimmedMessage,
           pageUrl: typeof window !== 'undefined' ? window.location.href : '',
         }),
@@ -175,7 +185,7 @@ export default function FeedbackDialog({
       }
 
       setStatus('sent');
-      setSubject('');
+      setSubject(isPromptMode ? PROMPT_SUBJECT : '');
       setMessage('');
       setWebsite('');
     } catch {
@@ -190,6 +200,7 @@ export default function FeedbackDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      className="m-auto"
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className="p-7 sm:p-9">
@@ -198,12 +209,12 @@ export default function FeedbackDialog({
             id={titleId}
             className="font-kai text-2xl tracking-wider text-ink"
           >
-            意見回饋
+            {isPromptMode ? '匿名提供題目' : '意見回饋'}
           </h1>
           <button
             type="button"
             onClick={() => dialogRef.current?.close()}
-            aria-label="關閉意見回饋"
+            aria-label={isPromptMode ? '關閉題目投稿' : '關閉意見回饋'}
             className="p-1 text-muted transition-colors hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
           >
             <X className="h-5 w-5" strokeWidth={1.5} aria-hidden="true" />
@@ -213,9 +224,11 @@ export default function FeedbackDialog({
         {status === 'sent' ? (
           <div className="py-10 text-start">
             <p className="font-kai text-xl text-ink">
-              已收到，謝謝你的意見。
+              {isPromptMode
+                ? '已收到，謝謝你的題目。'
+                : '已收到，謝謝你的意見。'}
             </p>
-            {ITCH_DISCUSS_URL && (
+            {ITCH_DISCUSS_URL && !isPromptMode && (
               <p className="mt-4 text-xs text-muted">
                 <a
                   href={ITCH_DISCUSS_URL}
@@ -242,17 +255,22 @@ export default function FeedbackDialog({
                 htmlFor={subjectId}
                 className="block text-sm text-muted"
               >
-                主旨（選填）
+                {isPromptMode ? '主旨' : '主旨（選填）'}
               </label>
               <input
                 id={subjectId}
                 name="subject"
                 type="text"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                value={isPromptMode ? PROMPT_SUBJECT : subject}
+                readOnly={isPromptMode}
+                onChange={(e) => {
+                  if (!isPromptMode) setSubject(e.target.value);
+                }}
                 placeholder="問題回報／想法建議"
                 maxLength={200}
-                className="mt-1 w-full border-0 border-b border-rule bg-transparent px-2 py-2 text-base text-ink placeholder:text-muted focus:border-ink focus:outline-none"
+                className={`mt-1 w-full border-0 border-b border-rule bg-transparent px-2 py-2 text-base placeholder:text-muted focus:border-ink focus:outline-none ${
+                  isPromptMode ? 'text-muted cursor-default' : 'text-ink'
+                }`}
               />
             </div>
 
@@ -268,7 +286,11 @@ export default function FeedbackDialog({
                 name="message"
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
-                placeholder="寫下你遇到的問題或遊玩感受"
+                placeholder={
+                  isPromptMode
+                    ? '寫下你想練習的對象與情境，例如：怎樣跟長輩說今年不回家過年'
+                    : '寫下你遇到的問題或遊玩感受'
+                }
                 maxLength={2000}
                 required
                 autoFocus
